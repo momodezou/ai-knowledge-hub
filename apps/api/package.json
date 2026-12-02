@@ -1,0 +1,45 @@
+{
+  "name": "@ai-knowledge-hub/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.23.0 <25"
+  },
+  "scripts": {
+    "dev": "pnpm run prisma:generate && cross-env NODE_ENV=local mwtsc --watch --run @midwayjs/mock/app",
+    "dev:worker": "pnpm run prisma:generate && cross-env NODE_ENV=local node --loader ts-node/esm ./src/worker/main.ts",
+    "build": "pnpm run prisma:generate && tsc --project tsconfig.json && node --check ./dist/configuration.js && node --check ./dist/worker/main.js && node --check ./dist/generated/prisma/client.js",
+    "build:api": "pnpm run prisma:generate && tsc --project tsconfig.api.json",
+    "build:worker": "pnpm run prisma:generate && tsc --project tsconfig.worker.json",
+    "start": "cross-env NODE_ENV=production node ./bootstrap.js",
+    "start:worker": "cross-env NODE_ENV=production node ./dist/worker/main.js",
+    "test": "pnpm run prisma:generate && cross-env NODE_ENV=unittest mocha",
+    "typecheck": "pnpm run prisma:generate && tsc --project tsconfig.json --noEmit",
+    "prisma:generate": "prisma generate --config prisma.config.ts",
+    "prisma:validate": "prisma validate --config prisma.config.ts",
+    "prisma:format": "prisma format --config prisma.config.ts"
+  },
+  "dependencies": {
+    "@midwayjs/bootstrap": "4.2.7",
+    "@midwayjs/core": "4.2.7",
+    "@midwayjs/koa": "4.2.7",
+    "@midwayjs/logger": "4.1.0",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "cross-env": "7.0.3",
+    "dotenv": "18.0.10",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@midwayjs/mock": "4.2.7",
+    "@types/mocha": "10.0.10",
+    "@types/node": "24.19.4",
+    "@types/pg": "8.23.1",
+    "mocha": "10.8.2",
+    "mwtsc": "1.16.0",
+    "prisma": "7.10.1",
+    "ts-node": "10.9.2",
+    "typescript": "5.9.3"
+  }
+}

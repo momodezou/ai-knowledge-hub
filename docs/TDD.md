@@ -1,0 +1,77 @@
+# 技术设计文档
+
+## Monorepo 与进程边界
+
+| 路径或进程 | 设计 |
+| --- | --- |
+| `apps/web` | Vue 3、TypeScript strict、Vite。Vue Router 管理导航，Pinia 管理共享状态，Element Plus 提供组件，Axios 封装常规 HTTP，Fetch 读取问答 SSE，ECharts 展示统计 |
+| `apps/api` | MidwayJS 4 单体应用，按认证、知识库、文档、AI、对话、统计、管理划分模块。Controller 管理请求响应，Service 处理业务和授权 |
+| API 入口 | 负责会话和授权、业务写入、Outbox 事件记录与任务查询，并直接提供 RAG 问答 SSE |
+| Worker 入口 | 单独启动，运行 Outbox Dispatcher 并消费 BullMQ 文档解析、文档 Embedding、重新索引、文档总结及清理任务。Dispatcher 与消费者各自管理队列连接 |
+| `packages/shared` | 共享请求响应类型、状态与常量。依赖路径走 pnpm workspace，避免向浏览器包引入服务端依赖 |
+
+## 云端基础设施
+
+| 服务 | 用途 | 连接 |
+| --- | --- | --- |
+| Neon PostgreSQL 17 + pgvector | 业务数据、任务状态和向量索引 | API 与 Worker 用 pooled `DATABASE_URL`，迁移用 direct `DIRECT_URL` |
+| Upstash Redis | BullMQ 6 后端 | `REDIS_URL` 使用 `rediss://` 的 TCP TLS 连接，通过 `ioredis` 访问 |
+| 阿里云 OSS | 文档原件与上传下载 | 私有 Bucket，API 完成归属检查后签发短时地址，Worker 用受限服务凭据读取对象 |
+
+本地和生产均使用相同的服务类型，并按环境隔离实例、凭据与队列前缀。Windows 本地通过 PowerShell 和 pnpm 启动应用，生产可将 Web 构建为静态资源，并为 API 和 Worker 分别构建或运行容器。
+
+## 环境变量加载
+
+- 工作区根目录 `.env` 是开发环境唯一的项目配置来源。MidwayJS 的 API、Worker 启动入口在加载应用模块前，通过显式绝对路径读取根文件。Prisma 7 的 `prisma.config.ts` 同样显式定位并读取根文件，两个入口均以启动或配置文件位置定位工作区，避免依赖当前工作目录。开发项目配置从根文件读取并校验。
+- Vite 在 Node 侧关闭 `envDir` 自动加载，只从根 `.env` 显式选取允许暴露的 `VITE_*` 公开键。前端通过相对 `/api/v1` 访问 API。数据库、Redis、Session、OSS 和模型密钥仅供服务端使用。`.env.example` 记录占位值，生产进程使用平台注入的环境变量。
+
+## Session 认证
+
+1. 登录校验账户和密码后，用 `crypto.randomBytes(32)` 签发 Base64URL 不透明 Session Token。Neon 只保存令牌文本的 SHA-256 摘要 `token_hash`、用户 ID、绝对过期与撤销信息。重新登录轮换当前 Session，退出撤销当前会话并清 Cookie，停用账号时撤销其所有会话。
+2. Cookie 使用 `ak_hub_session`、`HttpOnly`、`SameSite=Lax`、`Path=/`、主机限定作用域，并与数据库会话同步到期。生产 HTTPS 使用 `Secure`，本地回环 HTTP 允许开发 Cookie。
+3. MidwayJS Middleware 验证 Cookie、会话有效期、撤销与账户状态，将身份放入请求上下文。注册、登录及全部状态变更请求校验精确 `Origin`，已认证的写入还检查 `X-CSRF-Token`。服务端用 `SESSION_CSRF_SECRET` 和会话 ID 派生 Token，经登录或 `/api/v1/auth/me` 返回。前端只在内存保存。会话轮换、过期、撤销或密钥轮换使旧 Token 失效。
+4. 登录接口以规范化账号标识和来源 IP 两个独立维度限制尝试次数。多实例使用共享计数，IP 只采信受信任代理链。达到阈值后短时退避并响应 `429` 与 `Retry-After`，账号不存在、已停用和密码错误返回一致的认证失败信息。
+5. 本地 Vite 代理保留浏览器 `Origin`，转发 `/api/` 到 MidwayJS。生产从同一个 HTTPS 源提供 Web 和 `/api/`，统一按 `APP_ORIGIN` 校验。
+
+## 数据库访问
+
+- Prisma 7 通过 `PrismaPg` Driver Adapter 初始化，每个运行进程复用自己的 Prisma Client。为进程配置连接池大小、连接超时和优雅退出。
+- `DATABASE_URL` 使用 Neon pooled 连接，由 API、Worker 的 Prisma Driver Adapter 读取。`DIRECT_URL` 使用 Neon direct 连接，映射到 `prisma.config.ts` 的 `datasource.url`，供 Prisma CLI 迁移使用。`SHADOW_DATABASE_URL` 使用独立影子库的 direct 连接，映射到 `datasource.shadowDatabaseUrl`。Prisma 7 已移除 `datasource.directUrl`。 [Prisma 7 配置参考](https://www.prisma.io/docs/orm/v7/reference/prisma-config-reference)
+- `prisma migrate dev` 必须配独立且可重置的 Neon 影子库。为每个并行开发环境准备独立的空数据库，或在专用影子分支建立空数据库。迁移前确认开发目标和影子目标是不同的实际数据库。常规客户端生成可离线运行，`prisma migrate deploy` 只用 `DIRECT_URL`。 [Prisma 影子库](https://www.prisma.io/docs/orm/v7/prisma-migrate/understanding-prisma-migrate/shadow-database)
+- 首个迁移通过 SQL 启用 `vector` 扩展。向量列及索引使用后续版本化 SQL，向量检索使用参数化查询。检索在数据库查询中限定用户和知识库范围。
+- 规划 `pnpm check:infra`，对 pooled 与 direct URL 测试 SQL 连通性并查 PostgreSQL 版本，用 `pg_extension` 检查 `vector`，通过 Upstash TCP TLS 执行 `PING`。输出脱敏结果与退出码。
+
+## 文档任务与 Transactional Outbox
+
+1. 上传确认校验资源归属、大小和对象元数据，安排 `parse_document`。解析后按版本记录结果并安排 `embed_document`，已解析的 Markdown 可在线阅读和编辑。文档总结继续使用 `summarize_document`。文档类任务使用同一持久化投递流程。
+2. 创建或编辑 Markdown 时，API 在一个 PostgreSQL 事务内写入文本及版本、递增或初始化 `content_version`、将索引状态设为 `queued`，并插入 `async_tasks` 和对应 `outbox_events`。同版本主动重新索引复用该事务边界，保留 `content_version`，只为已失败的当前版本创建新任务，在途请求返回已有 `taskId`。API 在事务成功后返回，由 Dispatcher 接手 Redis 投递。
+3. Dispatcher 随 Worker 启动，以 `FOR UPDATE SKIP LOCKED` 在短事务中批量领取到期事件，写入独占租约并提交。随后通过生产者 `Queue.add` 发送 `{ outboxEventId, taskId, documentId, contentVersion }`，`jobId` 固定为 `outboxEventId`。Redis 确认后，Dispatcher 按租约令牌将事件标为 `published`。网络调用在 PostgreSQL 事务外进行。
+4. 按至少一次投递设计。确认丢失或 Dispatcher 崩溃时，同一事件在租约到期后可重投。瞬时错误使用有抖动的指数退避和次数上限；耗尽后标记 `dead_letter`、记录脱敏错误并告警。不确定投递是否成功时，先按 `jobId` 和持久任务状态对账，再决定补投或确认最终失败。恢复后可重放仍适用的同一事件。已确认投递但任务超期未完成时也做有界对账，补投缺失且仍适用的作业，完整流程见 [数据库设计](DATABASE.md)。
+5. Worker 校验任务与文档归属、`documentId` 和 `contentVersion`，使用持久任务状态和执行租约保证幂等。计算分块与 Embedding 在发布事务外完成。发布时锁定文档并检查当前版本、资源可用性和执行租约，同一事务写入完整向量、设置 `indexed_version` 与 `ready`，并标记任务 `succeeded`。Worker 瞬时错误由 BullMQ 有限退避重试。旧任务只能更新自身为 `superseded`。RAG 查询限定同一用户、知识库、`ready`、`indexed_version = content_version`，且分块版本匹配当前文档版本。
+
+## BullMQ 与 Upstash 连接
+
+- 使用 `ioredis` 通过 `REDIS_URL` 的 `rediss://` 连接 Upstash TCP TLS。BullMQ 队列不使用 Upstash REST API。生产者 `Queue` 复用自己的有界连接，每请求使用有限重试和超时；消费者 `Worker` 使用独立客户端，设置 `maxRetriesPerRequest: null`，保留 BullMQ 专用阻塞连接。按环境隔离队列前缀并关闭键淘汰。 [BullMQ 连接指南](https://docs.bullmq.io/guide/connections) · [Upstash 集成](https://upstash.com/docs/redis/integrations/bullmq)
+- 收到 `SIGTERM` 或 `SIGINT` 时先停止 Dispatcher 领取、等待进行中的投递及其数据库状态写完，同时调用 `worker.close()` 停止取新任务并排空活动任务。完成后关闭 `Queue`，再释放应用创建的 Redis 客户端与 Prisma 连接。为任务和关停设置时限，超时由进程管理器结束，BullMQ stalled 恢复与 PostgreSQL 租约处理遗留工作。 [BullMQ 优雅关停](https://docs.bullmq.io/guide/workers/graceful-shutdown)
+- 监控 Upstash 命令量、连接数、内存和账单，并关联队列积压、失败和重试。限制并发、空闲扫描频率与作业负载大小，队列消息只包含标识。初始每队列通过 `removeOnComplete` 保留成功任务最多 24 小时且最多 1000 条，通过 `removeOnFail` 保留失败任务最多 7 天且最多 5000 条。BullMQ 按后续作业完成触发清理，长期空闲队列按同一策略分批清理终态任务。PostgreSQL 保存权威任务状态与幂等记录，Redis 作业清理不影响发布判断。 [BullMQ 终态清理](https://docs.bullmq.io/guide/workers/auto-removal-of-jobs)
+
+## AI 服务
+
+- 服务层定义摘要、生成和嵌入接口。配置模型、超时、并发和输入长度上限。向日志写入模型、耗时、请求标识与用量。
+- 摘要 Worker 从授权文档提取文本并按输入限制组织内容，将结果归档到对应文档版本。
+- 外部 API 输入遵循最少数据原则，原始文档、提示词、模型答复及密钥不作为默认日志内容。
+
+### RAG 问答与 SSE 生命周期
+
+1. 前端通过 Fetch POST 调用 `/api/v1/conversations/:id/messages/stream`，从响应 `ReadableStream` 增量解码和解析 SSE。浏览器原生 `EventSource` 不参与该流程。MidwayJS 校验 Session、Origin、CSRF、对话归属和生成并发，原子保存用户问题及 `generating` 助手占位。每个对话只允许一次活跃生成，使用 `clientMessageId` 防止重试产生重复消息。
+2. MidwayJS API 直接建立 SSE，先发 `message.start`，在请求内计算查询嵌入、检索已发布的当前版本分块，再调用 LLM 流式推送 `message.delta`。连接空闲时每 15 秒发送一个 SSE 注释心跳。引用从本次检索结果中校验，证据不足时给出提示。每次检索以数据库语句执行时的可见版本为准。
+3. 模型完成后，在短事务中锁定并重检本次使用的文档版本仍可用于检索，校验消息仍为 `generating`，再写入完整消息和引用并转为 `completed`。文档版本中途变化时以 `RAG_CONTEXT_CHANGED` 结束，已经推送的片段按临时结果处理。提交后才发送 `message.done`，这样断线后仍可查询最终历史。
+4. 用户停止时通过 `AbortController` 关闭原请求。API 在创建消息前监听响应提前关闭，覆盖首帧之前断开的情况，并区分正常结束。断开后向查询嵌入与模型传递取消信号，释放流与定时器，并将已创建且仍在生成的助手消息标为 `cancelled`。已完成事务优先保留。服务端超时和模型异常记为 `failed`，连接可写时发送 `error`。失败和取消均保留问题与状态，部分答案和引用不写入历史。
+5. 生成设绝对截止时间，API 在读取或开始新一轮时将超期占位条件更新为 `failed`，覆盖进程异常退出。状态变更以数据库条件更新保证单一终态。断线后按 `clientMessageId` 查询持久状态。已完成则恢复结果，仍生成则等待状态更新，取消或失败后由用户主动用新 ID 重新提问。仅在原请求未入库时可手动复用原 ID，不自动重连或重发 POST。
+
+## 部署与可观测性
+
+- Web 走静态资源部署，API 为 HTTP 服务，Worker 为常驻后台进程。两者可独立扩缩容，运行时共用环境内的云数据库和队列。
+- 生产反代的 `/api/` 支持流式转发与下游断开传播，SSE 路由禁止缓冲并关闭压缩，空闲超时大于 15 秒心跳间隔。
+- GitHub Actions 运行质量检查与构建。发布时先运行独立 Prisma 迁移，随后发布 API、Worker 和静态资源。生产凭据由部署平台注入。
+- API 分设存活和就绪检查。Worker 监控连接、任务堆积、处理时间和失败率。Dispatcher 监控最老待投递事件年龄、过期租约与死信，按事件 ID、任务 ID 与文档版本关联诊断。

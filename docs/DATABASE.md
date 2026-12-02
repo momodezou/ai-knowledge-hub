@@ -1,0 +1,58 @@
+# 数据库设计
+
+## 约定
+
+使用 Neon PostgreSQL 17，Prisma 7 管理常规模型和迁移，pgvector 管理文档向量。实体主键采用 UUID，时间字段使用 `timestamptz` 并统一存储 UTC。下表为设计，随应用阶段实现。
+
+| 实体 | 核心字段 | 关系与约束 |
+| --- | --- | --- |
+| `users` | `id`, `email`, `password_hash`, `role`, `status`, `created_at`, `updated_at` | 规范化邮箱唯一，角色为 `user` 或 `admin`，账号状态为 `active` 或 `disabled` |
+| `sessions` | `id`, `user_id`, `token_hash`, `created_at`, `expires_at`, `revoked_at` | 会话属于用户。`token_hash` 唯一，配合用户和过期时间索引。原始令牌仅由 Cookie 携带 |
+| `knowledge_bases` | `id`, `owner_id`, `name`, `description`, `archived_at`, `created_at`, `updated_at` | 属于用户。按 `owner_id` 和更新时间索引 |
+| `documents` | `id`, `knowledge_base_id`, `owner_id`, `source_type`, `object_key`, `file_name`, `mime_type`, `size_bytes`, `content_version`, `indexed_version`, `status`, `error_code`, `deleted_at`, `created_at`, `updated_at` | `source_type` 为 `upload` 或 `markdown_editor`。上传原件对象键唯一，在线创建可为空。`indexed_version` 为空或不大于 `content_version`。所属知识库与文档的 `owner_id` 一致 |
+| `document_markdown_versions` | `document_id`, `content_version`, `content`, `created_at` | 复合主键 `(document_id, content_version)`。在线创建或编辑在保存时写入当前版本，上传 Markdown 的首版文本由解析任务写入。文本与索引分开存储 |
+| `document_chunks` | `id`, `document_id`, `content_version`, `position`, `content`, `page_number`, `token_count`, `embedding`, `embedding_model` | 属于文档，`(document_id, content_version, position)` 唯一。检索时限制文档归属、状态与当前版本 |
+| `document_summaries` | `id`, `document_id`, `content_version`, `model`, `content`, `created_at` | 按文档版本保存摘要。用户通过所属文档访问 |
+| `conversations` | `id`, `owner_id`, `knowledge_base_id`, `title`, `deleted_at`, `created_at`, `updated_at` | 会话关联同一用户的知识库。按 `owner_id` 和更新时间索引 |
+| `messages` | `id`, `conversation_id`, `role`, `content`, `status`, `client_message_id`, `reply_to_message_id`, `generation_deadline_at`, `finished_at`, `error_code`, `created_at` | 用户消息创建时为 `completed`，其 `client_message_id` 在对话内唯一。助手消息关联同对话内的用户消息，从 `generating` 进入 `completed`、`cancelled` 或 `failed`。同一对话至多一条 `generating`。按 `conversation_id`, `created_at`, `id` 稳定分页 |
+| `message_citations` | `id`, `message_id`, `chunk_id`, `source_document_id`, `source_content_version`, `source_title`, `page_number`, `position` | 随已完成的助手消息原子写入。分块清理可将 `chunk_id` 置空，保留版本与展示元数据。旧版本或已删除来源在历史中标明 |
+| `tags` | `id`, `owner_id`, `name`, `normalized_name` | `(owner_id, normalized_name)` 唯一 |
+| `document_tags` | `document_id`, `tag_id`, `owner_id` | 文档与标签的多对多映射，复合约束确保同属一个用户 |
+| `async_tasks` | `id`, `owner_id`, `type`, `resource_id`, `resource_version`, `status`, `run_token`, `run_lease_expires_at`, `error_code`, `created_at`, `updated_at` | 保存业务任务状态。重新索引按文档、内容版本和任务类型限制最多一个 `queued` 或 `running` 任务。执行租约用于校验写入者 |
+| `outbox_events` | `id`, `task_id`, `event_type`, `document_id`, `content_version`, `state`, `attempt_count`, `next_attempt_at`, `lease_token`, `lease_expires_at`, `published_at`, `last_error_code`, `created_at`, `updated_at` | 每个任务一条事件，`task_id` 唯一。事件 ID 用作 BullMQ `jobId`。按状态和下次尝试时间索引待投递事件，并按租约到期时间索引可恢复事件 |
+| `ai_logs` | `id`, `user_id`, `request_id`, `task_id`, `message_id`, `model`, `operation`, `duration_ms`, `input_tokens`, `output_tokens`, `status`, `error_code`, `created_at` | 记录用量和诊断元数据。BullMQ 作业可关联 `task_id`，SSE 问答可关联 `message_id`，按用户、操作和日期统计 |
+| `audit_logs` | `id`, `actor_id`, `action`, `target_type`, `target_id`, `result`, `created_at` | 记录管理操作，按时间和操作者查询 |
+
+## 生命周期与访问控制
+
+- 文档状态为 `pending_upload`、`queued`、`processing`、`ready` 或 `failed`。删除通过 `deleted_at` 立即屏蔽访问，再异步清理 OSS 对象、分块和摘要。
+- 任务状态为 `queued`、`running`、`succeeded`、`failed` 或 `superseded`。Outbox 单独记录投递状态。Worker 按任务 ID、资源版本和执行租约更新，过时索引任务只将自身标为 `superseded`。
+- 所有用户查询在 Service 层以当前用户限定数据范围。跨表数据结合外键和复合约束防止错误关联。管理访问验证角色并写入审计记录。
+- RAG 在查询内限定当前用户、指定知识库、未归档且未删除的可用资源，并同时要求 `documents.status = 'ready'`、`documents.indexed_version = documents.content_version` 和 `document_chunks.content_version = documents.content_version`。引用访问同样校验归属。
+
+## Markdown 版本与索引发布
+
+1. 在线创建在同一 PostgreSQL 事务内写入文档和 Markdown 版本 `1`，设 `status = 'queued'`、`indexed_version = null`，同时插入 `reindex_document` 任务和对应的 Outbox 事件。
+2. 保存时按用户、文档 ID 和 `expectedContentVersion` 条件更新。同一事务内递增 `content_version`、写入新 Markdown 文本、设置 `status = 'queued'`、清除旧错误并插入新版本任务及 Outbox 事件。任一写入失败时全部回滚。旧 `indexed_version` 可留作追踪，版本不匹配会在事务提交后立即使旧分块退出检索。
+3. 显式重试以失败的当前版本为目标，原版本文本和 `content_version` 保持不变。在同一事务中将状态恢复为 `queued`，创建新的任务与 Outbox 事件。针对已有在途任务的重复请求返回该任务。
+4. Worker 领取任务时校验文档归属、`documentId`、`contentVersion` 和任务状态，取得执行租约并按处理时长续期。遇到终态任务直接确认，遇到有效租约下的另一个执行则延后重试。计算完成后，事务内锁定文档并验证目标仍是当前版本、资源仍可用、执行租约仍有效，再写入该版本完整向量、更新 `indexed_version` 和 `status = 'ready'`，以及将任务标为 `succeeded`。旧任务标为 `superseded`，过期执行不能提交结果。
+5. Worker 的瞬时错误通过 BullMQ 以有限次数退避重试。重试前按租约令牌释放执行权，保持索引不可检索。不可重试或耗尽时将任务记为 `failed`，仅在目标仍是当前版本且任务仍有执行权时更新文档状态。索引失败时当前文本仍可读。
+
+## Outbox 投递与恢复
+
+- 事件状态为 `pending`、`dispatching`、`published` 和 `dead_letter`。业务事务只创建 `pending`。Dispatcher 通过 `FOR UPDATE SKIP LOCKED` 批量领取到期事件并写入 `lease_token` 和 `lease_expires_at`，提交后才向 BullMQ 投递。确认结果时必须匹配当前租约令牌，防止已失效的 Dispatcher 覆盖新状态。 [PostgreSQL 锁定查询](https://www.postgresql.org/docs/17/sql-select.html)
+- Redis 载荷包含 `outboxEventId`、`taskId`、`documentId`、`contentVersion`。投递成功后记录 `published_at`，它只表示队列接收。确认丢失时按相同事件 ID 重投，Worker 通过持久任务状态和版本条件处理重复执行，即使旧 Redis 作业已清理也适用。
+- Dispatcher 恢复过期领取租约。瞬时错误按带抖动的指数退避和次数上限处理，耗尽时记录脱敏错误进入 `dead_letter` 并告警。对死信或已投递但超期未完成的任务分批对账。队列不可查询时保留待核查状态，避免把连接失败判为作业不存在。确认作业缺失、任务仍适用且仍有恢复额度时，用同一事件 ID 补投。可重放的死信由运维审计后重新领取。若确认作业已经失败终止或缺失且已耗尽恢复额度，并且无活跃执行，再以条件更新将任务标为 `failed`。只允许当前版本的失败影响文档索引状态，用户可为该版本发起新任务。
+- 终态业务任务及 Outbox 记录至少保留到约定的重放窗口结束。清理前确认任务终态且事件无在途租约或恢复需求。Redis 终态作业可先清理。Worker 收到已不存在的持久任务时跳过业务写入。
+
+## Session 与问答消息
+
+- 登录使用 `crypto.randomBytes(32)` 生成 Base64URL 令牌。数据库保存令牌文本的 SHA-256 摘要。Middleware 检查绝对过期时间 `expires_at`、撤销标记 `revoked_at` 和账号状态。退出仅撤销当前会话，停用账户撤销该账户所有会话，重新启用后重新登录。CSRF Token 由服务端密钥和会话 ID 派生，随会话过期、撤销或轮换失效。Cookie 属性及 Origin 校验见 [API 设计](API.md)。
+- SSE 开启前在同一事务保存用户问题和 `generating` 助手占位。终态只允许从 `generating` 条件更新一次。成功事务保存助手正文与引用，取消和失败仅保存状态及必要错误元数据。超过 `generation_deadline_at` 的占位由 API 回收为 `failed`。构造历史上下文时排除失败、取消和生成中的助手消息。
+
+## 向量与迁移
+
+1. 通过首个 SQL 迁移启用 `vector` 扩展，通过 `pg_extension` 查验安装及版本。
+2. 确定嵌入模型后，按输出维度创建 `vector(n)`，并记录模型标识。不混用维度和度量不兼容的向量。
+3. 首版以余弦距离为设计基线。在真实数据规模下对照精确检索验证召回和性能，再决定是否增加匹配度量的 HNSW 索引。
+4. Prisma CLI 通过 `datasource.url` 使用 Neon direct `DIRECT_URL`。`prisma migrate dev` 通过 `datasource.shadowDatabaseUrl` 使用 `SHADOW_DATABASE_URL` 指向的独立可重置影子数据库或专用 Neon 影子分支，影子目标与开发目标必须隔离。发布前在隔离环境验证迁移，并为影响存量数据的变更制定备份与恢复方案。

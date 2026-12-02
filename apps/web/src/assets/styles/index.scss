@@ -1,0 +1,17 @@
+@use 'reset';
+@use 'variables';
+
+:root {
+  --color-background: #{variables.$color-background};
+  --color-surface: #{variables.$color-surface};
+  --color-text: #{variables.$color-text};
+  --color-muted: #{variables.$color-muted};
+  --color-accent: #{variables.$color-accent};
+  --color-border: #{variables.$color-border};
+  --content-width: #{variables.$content-width};
+
+  color: var(--color-text);
+  background: var(--color-background);
+  font-family: system-ui, 'Microsoft YaHei', sans-serif;
+  line-height: 1.6;
+}
