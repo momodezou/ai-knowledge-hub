@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | Day 1 | 初始化 Monorepo 与技术基线 | Task 1 建立骨架和记录。Task 1.1 统一项目设计，Task 1.2 明确 Outbox、独立影子库、队列、SSE 和 Session 最终约束 |
 | Day 2 | 初始化 Vue、MidwayJS、shared 与独立 Worker 入口 | 接入 TypeScript strict，补齐 `dev`、`build`、`test` 的子包实现，接入 `typecheck` 和 `lint`。配置 Vite API 代理，API 提供健康接口 |
-| Day 3 | 接入云端基础设施 | 配置 Neon pooled/direct 和独立影子数据库，接入 Prisma 7 Adapter、Upstash TCP TLS 与 OSS。验证迁移与 `check:infra`，验证生产者 Queue、消费 Worker 和连接释放 |
+| Day 3 | 接入云端基础设施 | 配置 Neon pooled/direct 和独立影子数据库，接入 Prisma 7 Adapter、Upstash TCP TLS 与 OSS。验证迁移、User 和 Session 的真实数据库 CRUD 与约束，以及 `check:infra`。验证生产者 Queue、消费 Worker 和连接释放 |
 | Day 4 | 实现账号与会话 | 完成 Cookie Session、过期和撤销、Origin 与 CSRF 生命周期、按账号及来源 IP 的登录防暴力限制 |
 | Day 5 | 实现知识库管理 | 创建、编辑、列表及归档操作可用，两用户的数据范围测试通过 |
 | Day 6 | 实现文档、OSS 上传与 Markdown 编辑 | 完成签名上传及下载授权，在线创建和编辑按事务写入文本、版本、索引状态、任务及 Outbox，验证冲突与回滚 |
@@ -30,3 +30,7 @@
 | `typecheck` | 规划 | Day 2 接入各 TypeScript 子包的类型检查 |
 | `lint` | 规划 | Day 2 接入工作区静态规则检查 |
 | `check:infra` | 规划 | Day 3 验证 Neon pooled/direct、PostgreSQL 17、pgvector 和 Redis PING |
+
+## Neon 数据库集成验证
+
+初始迁移应用后，通过 `pnpm --filter @ai-knowledge-hub/api test:db` 显式运行 User 和 Session 集成检查。脚本只接受已核验的 Neon `development` pooled 端点和数据库，使用独立的测试记录验证 CRUD、唯一约束和外键，并在结束时核对残留记录。普通 `pnpm test` 保持离线。
