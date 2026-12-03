@@ -1,0 +1,32 @@
+# 开发日志
+
+## Daily Logs
+
+`daily/` 按任务记录实际产出、验证结果和待办。当日记录使用 `YYYY-MM-DD.md`，日期无法确认的历史补录使用 `day-NN.md`。同日继续工作时更新当天文件。记录明确注明仅设计、已实现、已验证或待审核，测试结果注明是历史记录还是本次执行。
+
+- [Day 1 工作区、设计与 API 基线](daily/day-01.md)
+- [Day 2 Neon 连接与 readiness](daily/day-02.md)
+- [2026-12-03 影子库、初始迁移与日志启用](daily/2026-12-03.md)
+
+## Architecture Decisions
+
+`decisions/` 使用 `NNNN-topic.md`，每条记录包含背景、决策、影响和状态。`Proposed` 表示仍待确认，`Accepted` 表示设计已明确采用。实施与验证情况在正文单独说明。
+
+- [0001 工作区与技术栈](decisions/0001-monorepo-and-stack.md)
+- [0002 API 与 Worker 进程](decisions/0002-api-and-worker-processes.md)
+- [0003 Prisma 7 与数据库连接](decisions/0003-prisma-and-connections.md)
+- [0004 Neon 开发与影子环境隔离](decisions/0004-neon-environment-isolation.md)
+- [0005 Cookie Session 认证](decisions/0005-cookie-session-authentication.md)
+- [0006 SSE 与 Transactional Outbox](decisions/0006-sse-and-transactional-outbox.md)
+
+## Issues
+
+`issues/` 使用 `NNNN-topic.md`，记录现象、影响和处理过程。`Open` 表示仍需处理，`Deferred` 表示暂缓处理，`Resolved` 表示当前问题已解决。临时绕过且仍会复现的问题保持 `Open`。根因未知时写明已知证据和未确认的部分。
+
+- [0001 NVM 信任检查拦截 pnpm](issues/0001-nvm-pnpm-trust.md)（Open）
+- [0002 pg 的 SSL 模式兼容提示](issues/0002-pg-ssl-mode-warning.md)（Deferred）
+- [0003 Vite 生产构建包体积警告](issues/0003-vite-chunk-size-warning.md)（Deferred）
+- [0004 Neon 分支归属需要人工核验](issues/0004-neon-branch-verification.md)（Resolved）
+- [0005 Prisma 初始迁移预览的数据库副作用](issues/0005-prisma-migration-preview.md)（Resolved）
+
+每次完成任务时更新对应的 daily。涉及决策或问题时更新已有记录，新增记录后补充本索引。日志只记录脱敏的证据，不保存凭据、完整连接串或用户私有数据。维护要求见 [开发规范](../AGENTS.md#12-开发日志维护)。
