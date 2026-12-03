@@ -38,6 +38,7 @@
 
 | 模块 | 接口 | 说明 |
 | --- | --- | --- |
+| 健康检查 | `GET /health`, `GET /health/ready` | 存活探针只检查 API 进程。就绪探针复用该进程的数据库连接池执行 `SELECT 1` |
 | 认证 | `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | 注册、签发或撤销会话、读取当前账号与 CSRF Token |
 | 知识库 | `GET/POST /knowledge-bases`, `GET/PATCH /knowledge-bases/{id}` | 列表、创建、详情、编辑和归档 |
 | 文档 | `GET/POST /knowledge-bases/{id}/documents`, `GET/DELETE /documents/{id}` | 创建上传记录时返回签名上传地址。列表和详情返回处理状态。删除触发清理 |
@@ -51,6 +52,8 @@
 | 管理端 | `GET /admin/users`, `PATCH /admin/users/{id}`, `GET /admin/stats`, `GET /admin/tasks`, `GET /admin/audit-logs` | 权限校验后提供账号管理、系统汇总、失败任务和审计 |
 
 文档解析、文档 Embedding、重新索引和 AI 文档总结使用 BullMQ。相关操作返回任务 ID，客户端可以按建议间隔查询状态。签名上传和下载直接与 OSS 传输，业务接口返回短时 URL 与必要参数。
+
+`GET /health/ready` 在 PostgreSQL 可用时返回 `200` 和 `data.status: "ready"`，查询失败或超时时返回 `503` 和 `data.status: "not ready"`。两种响应均包含 `requestId` 和 `Cache-Control: no-store`。
 
 ## Cookie Session 与 CSRF
 

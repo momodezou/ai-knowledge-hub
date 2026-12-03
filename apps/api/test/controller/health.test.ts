@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHttpRequest, mockClassProperty, mockProperty, restoreMocks } from '@midwayjs/mock';
 import { afterEach, describe, it } from 'mocha';
+import { PrismaProvider } from '../../src/infrastructure/database/prisma.provider.js';
 import { HealthService } from '../../src/service/health.service.js';
 import { getApp } from '../setup.js';
 
@@ -39,6 +40,58 @@ describe('HealthController', () => {
     assert.equal(result.status, 200);
     assert.equal(calls, 1);
     assert.deepEqual(result.body.data, data);
+  });
+
+  it('returns ready after probing PostgreSQL through the shared Prisma provider', async () => {
+    const queries: string[] = [];
+    mockClassProperty(PrismaProvider, 'client', {
+      $queryRaw: async ([query]: TemplateStringsArray) => {
+        queries.push(query);
+        return [{ '?column?': 1 }];
+      },
+    });
+
+    const result = await createHttpRequest(getApp()).get('/api/v1/health/ready');
+
+    assert.equal(result.status, 200);
+    assert.equal(result.headers['cache-control'], 'no-store');
+    assert.deepEqual(result.body.data, { status: 'ready' });
+    assert.match(result.body.requestId, uuidPattern);
+    assert.deepEqual(queries, ['SELECT 1']);
+  });
+
+  it('reports database failures privately, keeps liveness available and probes again after recovery', async () => {
+    let available = false;
+    let queries = 0;
+    const marker = 'private-database-driver-error';
+    mockClassProperty(PrismaProvider, 'client', {
+      $queryRaw: async () => {
+        queries += 1;
+        if (!available) {
+          throw new Error(marker);
+        }
+        return [{ '?column?': 1 }];
+      },
+    });
+
+    const http = createHttpRequest(getApp());
+    const failed = await http.get('/api/v1/health/ready');
+    assert.equal(failed.status, 503);
+    assert.equal(failed.headers['cache-control'], 'no-store');
+    assert.deepEqual(failed.body, { data: { status: 'not ready' }, requestId: failed.body.requestId });
+    assert.match(failed.body.requestId, uuidPattern);
+    assert.ok(!failed.text.includes(marker));
+
+    const live = await http.get('/api/v1/health');
+    assert.equal(live.status, 200);
+    assert.equal(live.body.data.status, 'ok');
+    assert.equal(queries, 1);
+
+    available = true;
+    const recovered = await http.get('/api/v1/health/ready');
+    assert.equal(recovered.status, 200);
+    assert.deepEqual(recovered.body.data, { status: 'ready' });
+    assert.equal(queries, 2);
   });
 
   it('logs an uncaught service exception without exposing its details in the response', async () => {

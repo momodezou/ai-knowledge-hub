@@ -35,7 +35,7 @@
 
 ## 数据库访问
 
-- Prisma 7 通过 `PrismaPg` Driver Adapter 初始化，每个运行进程复用自己的 Prisma Client。为进程配置连接池大小、连接超时和优雅退出。
+- Prisma 7 通过 `PrismaPg` Driver Adapter 初始化，每个运行进程复用自己的 Prisma Client。API 与 Worker 的默认 `max` 均为 `5`，`connectionTimeoutMillis` 为 `5000`，`idleTimeoutMillis` 为 `10000`。各运行一个进程时，客户端到 Neon pooler 的连接预算为 `10`。
 - `DATABASE_URL` 使用 Neon pooled 连接，由 API、Worker 的 Prisma Driver Adapter 读取。`DIRECT_URL` 使用 Neon direct 连接，映射到 `prisma.config.ts` 的 `datasource.url`，供 Prisma CLI 迁移使用。`SHADOW_DATABASE_URL` 使用独立影子库的 direct 连接，映射到 `datasource.shadowDatabaseUrl`。Prisma 7 已移除 `datasource.directUrl`。 [Prisma 7 配置参考](https://www.prisma.io/docs/orm/v7/reference/prisma-config-reference)
 - `prisma migrate dev` 必须配独立且可重置的 Neon 影子库。为每个并行开发环境准备独立的空数据库，或在专用影子分支建立空数据库。迁移前确认开发目标和影子目标是不同的实际数据库。常规客户端生成可离线运行，`prisma migrate deploy` 只用 `DIRECT_URL`。 [Prisma 影子库](https://www.prisma.io/docs/orm/v7/prisma-migrate/understanding-prisma-migrate/shadow-database)
 - 首个迁移通过 SQL 启用 `vector` 扩展。向量列及索引使用后续版本化 SQL，向量检索使用参数化查询。检索在数据库查询中限定用户和知识库范围。

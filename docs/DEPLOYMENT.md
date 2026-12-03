@@ -5,7 +5,7 @@
 1. 在 VS Code 的 PowerShell 终端使用 Node.js `24.23.0` 和 pnpm `12.17.0`，执行 `node --version` 和 `pnpm --version` 核验。Day 1 的目录与文档初始化不需要 Docker Compose、Docker Desktop 或 WSL。
 2. 应用接入阶段再执行 `pnpm install`。将 `.env.example` 复制为根目录 `.env`，填入 Neon pooled `DATABASE_URL`、同环境 direct `DIRECT_URL`、Upstash TCP TLS `REDIS_URL`、浏览器来源 `APP_ORIGIN` 和服务端 `SESSION_CSRF_SECRET`。OSS 和 AI 凭据在相应模块接入时补充。
 3. 开发迁移前，在 Neon 开发分支创建独立空影子数据库，或在专用影子分支上创建空数据库。为并行开发和 CI 迁移隔离影子库，分别配置具有迁移和重置所需权限的开发凭据。核对 `SHADOW_DATABASE_URL` 的 direct 连接目标与运行库和迁移目标隔离，再在 API 子包执行 `pnpm exec prisma migrate dev`。Prisma 7 在 `prisma.config.ts` 中使用 `datasource.url` 映射 `DIRECT_URL`、`datasource.shadowDatabaseUrl` 映射 `SHADOW_DATABASE_URL`，首个迁移启用 `vector` 扩展。影子库供 `migrate dev` 重放，生产 `migrate deploy` 只用 `DIRECT_URL`。 [Prisma 影子库说明](https://www.prisma.io/docs/orm/v7/prisma-migrate/understanding-prisma-migrate/shadow-database)
-4. 迁移后运行规划的 `pnpm check:infra`，验证运行时和迁移 Neon URL、PostgreSQL 17、`vector` 扩展和 Redis `PING`。应用就绪后运行 `pnpm dev`，API 与 Worker 使用各自入口。
+4. 用 `pnpm --filter @ai-knowledge-hub/api check:neon` 单独验证 Neon。检查从根 `.env` 读取 pooled、direct 和可选的 shadow URL，执行只读查询并报告 PostgreSQL 版本、数据库名称和 `vector` 扩展状态。用 Neon 控制台中预期开发分支的 endpoint 和数据库名称核对目标。规划中的 `pnpm check:infra` 还将验证 Redis `PING`。运行 `pnpm dev` 后，使用 `/api/v1/health` 检查进程存活，使用 `/api/v1/health/ready` 检查 PostgreSQL 可用性。
 
 云服务按开发、测试与生产环境隔离。Neon URL 保留控制台提供的 TLS 参数。Upstash 连接要求 `rediss://` 和 TCP TLS，关闭队列用实例的键淘汰。凭据只保存在本地忽略文件或部署平台的密钥管理中。
 

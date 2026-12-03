@@ -24,7 +24,7 @@ export class MainConfiguration {
   }
 
   async onServerReady(): Promise<void> {
-    this.app.getLogger().info('API ready (%s). Liveness endpoint: GET /api/v1/health', this.app.getEnv());
+    this.app.getLogger().info('API started (%s). Liveness: GET /api/v1/health. Readiness: GET /api/v1/health/ready.', this.app.getEnv());
   }
 
   async onStop(): Promise<void> {

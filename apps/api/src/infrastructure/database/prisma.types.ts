@@ -5,7 +5,7 @@ export type DatabaseClient = PrismaClient;
 
 export interface PrismaClientOptions {
   databaseUrl?: string;
-  pool?: Pick<PoolConfig, 'max' | 'connectionTimeoutMillis' | 'idleTimeoutMillis'>;
+  pool?: Pick<PoolConfig, 'max' | 'connectionTimeoutMillis' | 'idleTimeoutMillis' | 'query_timeout'>;
 }
 
 export type PrismaClientFactory = (options: PrismaClientOptions) => DatabaseClient;
