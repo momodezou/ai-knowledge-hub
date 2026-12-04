@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createSecretKey, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { inspect, parseEnv } from 'node:util';
 
@@ -86,11 +86,55 @@ function readAppKeys(value: string | undefined, mode: AppEnvironment): string[] 
   });
 }
 
+function readAuthKey(value: string | undefined, mode: AppEnvironment) {
+  if (mode === 'test') {
+    return createSecretKey(randomBytes(32));
+  }
+  if (value) {
+    const bytes = /^[\da-fA-F]{64}$/.test(value) ? Buffer.from(value, 'hex') : Buffer.from(value, 'base64url');
+    if (bytes.length === 32 && (/^[\da-fA-F]{64}$/.test(value) || bytes.toString('base64url') === value) &&
+      new Set(bytes).size >= 16 && !bytes.subarray(0, 16).equals(bytes.subarray(16))) {
+      return createSecretKey(bytes);
+    }
+  }
+  return undefined;
+}
+
+function readPositiveInteger(value: string | undefined, name: string, fallback: number, maximum: number): number {
+  if (value === undefined) {
+    return fallback;
+  }
+  const number = Number(value);
+  if (!/^\d+$/.test(value) || number < 1 || number > maximum) {
+    throw new Error(`${name} must be an integer between 1 and ${maximum}.`);
+  }
+  return number;
+}
+
+function readRedisUrl(value: string | undefined, mode: AppEnvironment): string | undefined {
+  if (!value?.trim()) {
+    return undefined;
+  }
+  const url = URL.parse(value.trim());
+  const localRedis = mode !== 'production' && url?.protocol === 'redis:' &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (!url?.hostname || (url.protocol !== 'rediss:' && !localRedis) || url.search || url.hash ||
+    !['', '/', '/0'].includes(url.pathname)) {
+    throw new Error('REDIS_URL must use rediss:// or a local development Redis connection, without URL options.');
+  }
+  return url.href;
+}
+
 export function resolveAppEnv(workspaceEnv: NodeJS.Dict<string>, processEnv: NodeJS.Dict<string>) {
   // Keep the official Midway CLI modes, which are selected via NODE_ENV in the scripts.
   const nodeEnv = readMode(processEnv.NODE_ENV ?? workspaceEnv.NODE_ENV);
   const values = nodeEnv === 'production' ? { ...workspaceEnv, ...processEnv } : workspaceEnv;
   const appKeys = readAppKeys(values.APP_KEYS, nodeEnv);
+  const sessionCsrfKey = readAuthKey(values.SESSION_CSRF_SECRET, nodeEnv);
+  const loginRateLimitKey = readAuthKey(values.LOGIN_RATE_LIMIT_SECRET, nodeEnv);
+  if (sessionCsrfKey && loginRateLimitKey?.equals(sessionCsrfKey)) {
+    throw new Error('LOGIN_RATE_LIMIT_SECRET must be independent of SESSION_CSRF_SECRET.');
+  }
 
   return {
     nodeEnv,
@@ -98,6 +142,13 @@ export function resolveAppEnv(workspaceEnv: NodeJS.Dict<string>, processEnv: Nod
     port: readPort(values.PORT),
     appOrigin: readOrigin(values.APP_ORIGIN, nodeEnv),
     databaseUrl: values.DATABASE_URL?.trim() || undefined,
+    redisUrl: readRedisUrl(values.REDIS_URL, nodeEnv),
+    sessionCsrfKey,
+    loginRateLimitKey,
+    sessionTtlSeconds: readPositiveInteger(values.SESSION_TTL_SECONDS, 'SESSION_TTL_SECONDS', 604_800, 2_592_000),
+    loginWindowSeconds: readPositiveInteger(values.LOGIN_RATE_WINDOW_SECONDS, 'LOGIN_RATE_WINDOW_SECONDS', 900, 86_400),
+    loginAccountLimit: readPositiveInteger(values.LOGIN_ACCOUNT_MAX_FAILURES, 'LOGIN_ACCOUNT_MAX_FAILURES', 5, 1000),
+    loginIpLimit: readPositiveInteger(values.LOGIN_IP_MAX_ATTEMPTS, 'LOGIN_IP_MAX_ATTEMPTS', 30, 10_000),
   } as const;
 }
 

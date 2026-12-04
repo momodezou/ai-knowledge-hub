@@ -1,11 +1,15 @@
 import { Inject, Provide, Scope, ScopeEnum } from '@midwayjs/core';
 import { PrismaProvider } from '../infrastructure/database/prisma.provider.js';
+import { LoginRedisProvider } from '../infrastructure/redis/login-redis.provider.js';
 
 @Provide()
 @Scope(ScopeEnum.Singleton)
 export class HealthService {
   @Inject()
   prismaProvider!: PrismaProvider;
+
+  @Inject()
+  loginRedis!: LoginRedisProvider;
 
   private readiness?: Promise<boolean>;
 
@@ -18,23 +22,10 @@ export class HealthService {
   }
 
   isReady(): Promise<boolean> {
-    // Share the outstanding query, even if an HTTP probe has already timed out.
-    return (this.readiness ??= new Promise(resolve => {
-      const timeout = setTimeout(() => resolve(false), 5_000);
-      void this.checkPostgres().then(ready => {
-        clearTimeout(timeout);
-        this.readiness = undefined;
-        resolve(ready);
-      });
-    }));
-  }
-
-  private async checkPostgres(): Promise<boolean> {
-    try {
-      await this.prismaProvider.client.$queryRaw`SELECT 1`;
-      return true;
-    } catch {
-      return false;
-    }
+    // Both providers bound their own work and discard failed connections before retrying.
+    return (this.readiness ??= Promise.allSettled([
+      this.prismaProvider.ping(), this.loginRedis.ping(),
+    ]).then(results => results.every(result => result.status === 'fulfilled'))
+      .finally(() => { this.readiness = undefined; }));
   }
 }

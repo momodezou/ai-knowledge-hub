@@ -1,6 +1,7 @@
 import { AxiosError } from 'axios'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { http, HttpError, type ApiResponse } from './index'
+import { connectHttpAuth } from './http'
 
 describe('http', () => {
   it('uses the same-origin API and preserves its success envelope', async () => {
@@ -55,5 +56,55 @@ describe('http', () => {
     })
 
     await expect(result).rejects.toMatchObject({ code: expectedCode })
+  })
+
+  it('adds the in-memory token to all protected writes and excludes public and read requests', async () => {
+    const disconnect = connectHttpAuth({
+      snapshot: () => ({ csrfToken: 'fixture-csrf', revision: 1 }),
+      expire: vi.fn(),
+    })
+    try {
+      for (const [method, url, token] of [
+        ['POST', '/auth/logout', 'fixture-csrf'],
+        ['PUT', '/protected', 'fixture-csrf'],
+        ['PATCH', '/protected', 'fixture-csrf'],
+        ['DELETE', '/protected', 'fixture-csrf'],
+        ['GET', '/auth/me', undefined],
+        ['POST', '/auth/login?source=test', undefined],
+        ['POST', '/auth/register/', undefined],
+      ] as const) {
+        await http.request({
+          method, url,
+          adapter: async (config) => {
+            expect(config.headers.get('X-CSRF-Token')).toBe(token)
+            expect(config.headers.has('Origin')).toBe(false)
+            return { config, data: {}, status: 200, statusText: 'OK', headers: {} }
+          },
+        })
+      }
+    } finally {
+      disconnect()
+    }
+  })
+
+  it('invalidates only on the documented session error and reports Retry-After', async () => {
+    const expire = vi.fn()
+    const disconnect = connectHttpAuth({ snapshot: () => ({ csrfToken: 'fixture-csrf', revision: 3 }), expire })
+    try {
+      for (const [status, code] of [[401, 'INVALID_CREDENTIALS'], [503, 'RATE_LIMITER_UNAVAILABLE'], [429, 'RATE_LIMITED'], [401, 'UNAUTHENTICATED']] as const) {
+        const request = http.get('/protected', {
+          adapter: async config => {
+            throw new AxiosError('fixture failure', undefined, config, undefined, {
+              config, data: { error: { code, message: 'fixture' }, requestId: 'fixture' }, status,
+              statusText: '', headers: { 'Retry-After': '12' },
+            })
+          },
+        })
+        await expect(request).rejects.toMatchObject({ status, code, retryAfterSeconds: status === 429 ? 12 : undefined })
+      }
+      expect(expire).toHaveBeenCalledExactlyOnceWith(3)
+    } finally {
+      disconnect()
+    }
   })
 })

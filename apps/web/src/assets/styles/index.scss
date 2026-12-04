@@ -9,9 +9,20 @@
   --color-accent: #{variables.$color-accent};
   --color-border: #{variables.$color-border};
   --content-width: #{variables.$content-width};
+  --el-color-primary: #225b42;
+  --el-color-primary-dark-2: #194833;
+  --el-color-primary-light-3: #41775d;
+  --el-color-primary-light-5: #729683;
+  --el-color-primary-light-7: #adc0b1;
+  --el-color-primary-light-9: #e6eee4;
 
   color: var(--color-text);
   background: var(--color-background);
   font-family: system-ui, 'Microsoft YaHei', sans-serif;
   line-height: 1.6;
+}
+
+:focus-visible {
+  outline: 2px solid #327159;
+  outline-offset: 3px;
 }

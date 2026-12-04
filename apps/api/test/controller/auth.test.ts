@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { createServer, request } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { createHttpRequest, mockClassProperty, mockProperty, restoreMocks } from '@midwayjs/mock';
 import { afterEach, beforeEach, describe, it } from 'mocha';
 import { appEnv } from '../../src/config/env.js';
@@ -9,6 +7,7 @@ import { Prisma } from '../../src/generated/prisma/client.js';
 import { PrismaProvider } from '../../src/infrastructure/database/prisma.provider.js';
 import { RegistrationPasswordHasher } from '../../src/service/registration-password-hasher.js';
 import { hashPassword, verifyPassword } from '../../src/utils/password-hash.js';
+import { sendChunkedRequest } from '../http-chunks.js';
 import { getApp } from '../setup.js';
 
 const route = '/api/v1/auth/register';
@@ -34,41 +33,8 @@ function assertError(
 }
 
 async function sendChunked(chunks: Buffer[]) {
-  const server = createServer(getApp().callback());
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  try {
-    return await new Promise<{
-      status: number; body: { error: { code: string }; requestId: string }; headers: Record<string, unknown>;
-    }>((resolve, reject) => {
-      const req = request({
-        hostname: '127.0.0.1', port: (server.address() as AddressInfo).port, path: route, method: 'POST',
-        headers: { Origin: appEnv.appOrigin, 'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked' },
-      }, response => {
-        let body = '';
-        response.setEncoding('utf8');
-        response.on('data', part => { body += part; });
-        response.on('error', reject);
-        response.on('end', () => {
-          try {
-            resolve({ status: response.statusCode!, headers: response.headers, body: JSON.parse(body) });
-          } catch (error) {
-            reject(error);
-          }
-        });
-      });
-      req.on('error', reject);
-      req.setTimeout(2_000, () => req.destroy(new Error('Chunked request timed out')));
-      for (const chunk of chunks) {
-        req.write(chunk);
-      }
-      req.end();
-    });
-  } finally {
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  }
+  const response = await sendChunkedRequest(route, chunks);
+  return { ...response, body: JSON.parse(response.text) };
 }
 
 describe('AuthController HTTP registration', () => {

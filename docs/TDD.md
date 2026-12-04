@@ -33,6 +33,13 @@
 4. 登录接口以规范化账号标识和来源 IP 两个独立维度限制尝试次数。多实例使用共享计数，IP 只采信受信任代理链。达到阈值后短时退避并响应 `429` 与 `Retry-After`，账号不存在、已停用和密码错误返回一致的认证失败信息。
 5. 本地 Vite 代理保留浏览器 `Origin`，转发 `/api/` 到 MidwayJS。生产从同一个 HTTPS 源提供 Web 和 `/api/`，统一按 `APP_ORIGIN` 校验。
 
+Task 5.2 使用可复用的 `AuthenticationMiddleware` 保护路由，例如 `@Get('/me', { middleware: [AuthenticationMiddleware] })`。该中间件将明确选择的用户公开字段和 Session ID 写入请求状态，对 `POST`、`PUT`、`PATCH`、`DELETE` 同时校验 Origin 和 CSRF。业务服务继续校验资源归属。注册和登录由认证请求前置中间件校验 Origin 与请求体，注册原有契约保留。
+
+- `SESSION_CSRF_SECRET` 和 `LOGIN_RATE_LIMIT_SECRET` 分别使用独立的 32 个随机字节，编码为 64 字符十六进制或无填充 Base64URL。所有 API 副本在各自环境内共享同一对密钥。生产 API 缺少任一合规密钥或 `REDIS_URL` 时拒绝启动，生产 Redis URL 必须使用 `rediss://`。
+- `SESSION_TTL_SECONDS` 默认 604800 秒。登录事务锁定并重新检查账号状态与已验证的密码摘要，同一事务轮换会话。所有账号停用操作调用 `SessionService.disableAccount`，使用与登录一致的用户行锁，在同一事务停用账号并撤销所有尚未撤销的会话。撤销范围与各 API 副本的过期判断时钟无关。对曾直接修改状态的已停用账号，恢复前先调用同一服务撤销遗留会话。账号重新启用时不清除 Session 的撤销时间。安全读请求不更新会话。
+- Logout 只接受空请求体，同源校验后对请求体执行 8 KiB 上限和 5 秒读取期限。分块请求按实际字节数限额，超过限额即停止读取并关闭连接。非空或未及时结束的请求在退出处理之前被拒绝。
+- Readiness 合并并发请求，并行检查 PostgreSQL 和登录 Redis。PostgreSQL 探针使用同一 pooled URL 的独立短连接，在只读事务内通过 `SET LOCAL statement_timeout` 限制查询为 1.5 秒，探针总截止时间为 4 秒，结束时销毁并等待本地 socket 关闭。Redis `PING` 复用登录连接，首次连接和探针命令的截止时间分别为 2.5 秒与 1.5 秒，失败时断开并丢弃连接。任一探针失败返回 `503`，并发探测结束后清除缓存。Liveness 只检查进程。 [登录限流决策](../logs/decisions/0008-auth-hardening.md)
+
 ## 数据库访问
 
 - Prisma 7 通过 `PrismaPg` Driver Adapter 初始化，每个运行进程复用自己的 Prisma Client。API 与 Worker 的默认 `max` 均为 `5`，`connectionTimeoutMillis` 为 `5000`，`idleTimeoutMillis` 为 `10000`。各运行一个进程时，客户端到 Neon pooler 的连接预算为 `10`。

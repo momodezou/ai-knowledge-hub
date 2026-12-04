@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHttpRequest, mockClassProperty, mockProperty, restoreMocks } from '@midwayjs/mock';
 import { afterEach, describe, it } from 'mocha';
 import { PrismaProvider } from '../../src/infrastructure/database/prisma.provider.js';
+import { LoginRedisProvider } from '../../src/infrastructure/redis/login-redis.provider.js';
 import { HealthService } from '../../src/service/health.service.js';
 import { getApp } from '../setup.js';
 
@@ -42,14 +43,11 @@ describe('HealthController', () => {
     assert.deepEqual(result.body.data, data);
   });
 
-  it('returns ready after probing PostgreSQL through the shared Prisma provider', async () => {
-    const queries: string[] = [];
-    mockClassProperty(PrismaProvider, 'client', {
-      $queryRaw: async ([query]: TemplateStringsArray) => {
-        queries.push(query);
-        return [{ '?column?': 1 }];
-      },
-    });
+  it('returns ready after probing PostgreSQL and Redis through their shared providers', async () => {
+    let postgresPings = 0;
+    let pings = 0;
+    mockClassProperty(LoginRedisProvider, 'ping', async () => { pings += 1; });
+    mockClassProperty(PrismaProvider, 'ping', async () => { postgresPings += 1; });
 
     const result = await createHttpRequest(getApp()).get('/api/v1/health/ready');
 
@@ -57,21 +55,20 @@ describe('HealthController', () => {
     assert.equal(result.headers['cache-control'], 'no-store');
     assert.deepEqual(result.body.data, { status: 'ready' });
     assert.match(result.body.requestId, uuidPattern);
-    assert.deepEqual(queries, ['SELECT 1']);
+    assert.equal(postgresPings, 1);
+    assert.equal(pings, 1);
   });
 
   it('reports database failures privately, keeps liveness available and probes again after recovery', async () => {
     let available = false;
     let queries = 0;
     const marker = 'private-database-driver-error';
-    mockClassProperty(PrismaProvider, 'client', {
-      $queryRaw: async () => {
-        queries += 1;
-        if (!available) {
-          throw new Error(marker);
-        }
-        return [{ '?column?': 1 }];
-      },
+    mockClassProperty(LoginRedisProvider, 'ping', async () => {});
+    mockClassProperty(PrismaProvider, 'ping', async () => {
+      queries += 1;
+      if (!available) {
+        throw new Error(marker);
+      }
     });
 
     const http = createHttpRequest(getApp());
@@ -93,6 +90,23 @@ describe('HealthController', () => {
     assert.deepEqual(recovered.body.data, { status: 'ready' });
     assert.equal(queries, 2);
   });
+
+  for (const postgresAvailable of [true, false]) {
+    it(`returns 503 for Redis failure with PostgreSQL ${postgresAvailable ? 'ready' : 'unavailable'}`, async () => {
+      const privateRedisDetails = 'private-redis-driver-error';
+      mockClassProperty(PrismaProvider, 'ping', async () => {
+        if (!postgresAvailable) throw new Error('private-postgres-driver-error');
+      });
+      mockClassProperty(LoginRedisProvider, 'ping', async () => { throw new Error(privateRedisDetails); });
+      const http = createHttpRequest(getApp());
+      const result = await http.get('/api/v1/health/ready');
+      assert.equal(result.status, 503);
+      assert.deepEqual(result.body.data, { status: 'not ready' });
+      assert.equal(result.headers['cache-control'], 'no-store');
+      assert.ok(!result.text.includes(privateRedisDetails) && !result.text.includes('private-postgres-driver-error'));
+      assert.equal((await http.get('/api/v1/health')).status, 200);
+    });
+  }
 
   it('logs an uncaught service exception without exposing its details in the response', async () => {
     const marker = 'private-test-error';

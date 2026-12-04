@@ -15,3 +15,5 @@
 应用需要实现 Session 轮换、撤销、限流及前端 CSRF 生命周期。`User` 和 `Session` 的 Prisma 模型和初始迁移草案已具备，认证接口、中间件及端到端验收仍待实施。
 
 [认证契约](../../docs/API.md#cookie-session-与-csrf) · [技术设计](../../docs/TDD.md#session-认证) · [Prisma Schema](../../apps/api/prisma/schema.prisma)
+
+Task 5.2 已实现后端登录、Cookie Session、CSRF、当前用户和退出。Session 默认 `604800` 秒绝对过期。独立开发库脚本等待对登录和 Session 的真实写入授权。 [登录限流决策](0007-login-rate-limiter.md)

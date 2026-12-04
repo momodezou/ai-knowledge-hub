@@ -1,4 +1,4 @@
-import axios, { AxiosError } from 'axios'
+import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios'
 import type { ApiErrorResponse } from '@/types/http'
 
 interface HttpErrorOptions {
@@ -6,6 +6,7 @@ interface HttpErrorOptions {
   status?: number
   requestId?: string
   details?: unknown
+  retryAfterSeconds?: number
 }
 
 export class HttpError extends Error {
@@ -13,6 +14,7 @@ export class HttpError extends Error {
   readonly status: number | undefined
   readonly requestId: string | undefined
   readonly details: unknown
+  readonly retryAfterSeconds: number | undefined
 
   constructor(message: string, options: HttpErrorOptions) {
     super(message)
@@ -21,7 +23,18 @@ export class HttpError extends Error {
     this.status = options.status
     this.requestId = options.requestId
     this.details = options.details
+    this.retryAfterSeconds = options.retryAfterSeconds
   }
+}
+
+function retryAfterSeconds(header: unknown): number | undefined {
+  if (typeof header !== 'string' && typeof header !== 'number') return undefined
+
+  const value = String(header).trim()
+  const seconds = /^\d+$/.test(value)
+    ? Number(value)
+    : Math.ceil((Date.parse(value) - Date.now()) / 1000)
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined
 }
 
 function normalizeError(error: unknown): HttpError {
@@ -33,12 +46,16 @@ function normalizeError(error: unknown): HttpError {
     const { data, status } = error.response
     const problem = data?.error
     const message = typeof problem?.message === 'string' ? problem.message : '请求失败，请稍后重试'
+    const retryAfter = status === 429
+      ? Object.entries(error.response.headers).find(([name]) => name.toLowerCase() === 'retry-after')?.[1]
+      : undefined
 
     return new HttpError(message, {
       code: typeof problem?.code === 'string' ? problem.code : 'HTTP_ERROR',
       status,
       requestId: typeof data?.requestId === 'string' ? data.requestId : undefined,
       details: problem?.details,
+      retryAfterSeconds: retryAfterSeconds(retryAfter),
     })
   }
 
@@ -53,8 +70,9 @@ function normalizeError(error: unknown): HttpError {
   }
 }
 
+const apiBase = '/api/v1'
 export const http = axios.create({
-  baseURL: '/api/v1',
+  baseURL: apiBase,
   allowAbsoluteUrls: false,
   withCredentials: true,
   withXSRFToken: false,
@@ -62,7 +80,56 @@ export const http = axios.create({
   headers: { Accept: 'application/json' },
 })
 
+interface AuthSnapshot {
+  csrfToken: string | null
+  revision: number
+}
+
+interface HttpAuth {
+  snapshot: () => AuthSnapshot
+  expire: (revision: number) => void
+}
+
+let auth: HttpAuth | undefined
+const requestAuth = new WeakMap<InternalAxiosRequestConfig, { owner: HttpAuth; revision: number }>()
+const writeMethods = new Set(['post', 'put', 'patch', 'delete'])
+const publicWrites = new Set(['/api/v1/auth/login', '/api/v1/auth/register'])
+
+export function connectHttpAuth(next: HttpAuth): () => void {
+  auth = next
+  return () => {
+    if (auth === next) auth = undefined
+  }
+}
+
+http.interceptors.request.use((config) => {
+  const path = config.url
+  if (!auth || config.baseURL !== apiBase || !path || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(path)) {
+    return config
+  }
+
+  const pathname = new URL(`${apiBase}/${path.replace(/^\//, '')}`, 'http://localhost')
+    .pathname.replace(/\/$/, '')
+  if (!pathname.startsWith(`${apiBase}/`)) return config
+
+  const { csrfToken, revision } = auth.snapshot()
+  requestAuth.set(config, { owner: auth, revision })
+  if (publicWrites.has(pathname)) {
+    config.headers.delete('X-CSRF-Token')
+  } else if (csrfToken && writeMethods.has(config.method ?? '')) {
+    config.headers.set('X-CSRF-Token', csrfToken)
+  }
+  return config
+})
+
 http.interceptors.response.use(
   (response) => response,
-  (error: unknown) => Promise.reject(normalizeError(error)),
+  (error: unknown) => {
+    const problem = normalizeError(error)
+    if (problem.status === 401 && problem.code === 'UNAUTHENTICATED' && axios.isAxiosError(error) && error.config) {
+      const sent = requestAuth.get(error.config)
+      if (sent && sent.owner === auth) sent.owner.expire(sent.revision)
+    }
+    return Promise.reject(problem)
+  },
 )

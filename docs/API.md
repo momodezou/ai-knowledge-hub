@@ -38,7 +38,7 @@
 
 | 模块 | 接口 | 说明 |
 | --- | --- | --- |
-| 健康检查 | `GET /health`, `GET /health/ready` | 存活探针只检查 API 进程。就绪探针复用该进程的数据库连接池执行 `SELECT 1` |
+| 健康检查 | `GET /health`, `GET /health/ready` | 存活探针只检查 API 进程。就绪探针并行检查 PostgreSQL `SELECT 1` 和登录 Redis `PING`，并合并并发探测 |
 | 认证 | `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | 注册、签发或撤销会话、读取当前账号与 CSRF Token |
 | 知识库 | `GET/POST /knowledge-bases`, `GET/PATCH /knowledge-bases/{id}` | 列表、创建、详情、编辑和归档 |
 | 文档 | `GET/POST /knowledge-bases/{id}/documents`, `GET/DELETE /documents/{id}` | 创建上传记录时返回签名上传地址。列表和详情返回处理状态。删除触发清理 |
@@ -53,7 +53,7 @@
 
 文档解析、文档 Embedding、重新索引和 AI 文档总结使用 BullMQ。相关操作返回任务 ID，客户端可以按建议间隔查询状态。签名上传和下载直接与 OSS 传输，业务接口返回短时 URL 与必要参数。
 
-`GET /health/ready` 在 PostgreSQL 可用时返回 `200` 和 `data.status: "ready"`，查询失败或超时时返回 `503` 和 `data.status: "not ready"`。两种响应均包含 `requestId` 和 `Cache-Control: no-store`。
+`GET /health/ready` 在 PostgreSQL 和登录 Redis 均可用时返回 `200` 和 `data.status: "ready"`。任一依赖失败或达到探测截止时间时返回 `503` 和 `data.status: "not ready"`。下一次请求可以发起新探测。两种响应均包含 `requestId` 和 `Cache-Control: no-store`，响应不暴露依赖连接信息。
 
 ## 用户注册
 
@@ -83,13 +83,16 @@
 
 ## Cookie Session 与 CSRF
 
-1. `POST /auth/login` 按规范化账号标识和来源 IP 两个维度在共享存储原子计数，来源 IP 仅采信受信任代理链。超限返回 `429` 和 `Retry-After`，窗口结束后可重试。未知账号、停用账号和密码错误采用相同的通用 `401` 响应，避免泄露账号状态。 [OWASP 登录限制指南](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#login-throttling)
-2. 校验通过后，用 `crypto.randomBytes(32)` 生成随机字节并编码为 Base64URL。服务器在 `sessions.token_hash` 写入令牌文本的 SHA-256 摘要，向浏览器以 `ak_hub_session` Cookie 签发原始令牌。若请求已有有效会话，签发新会话时撤销该会话。
-3. Cookie 设置 `HttpOnly`、`SameSite=Lax`、`Path=/`，省略 `Domain`，`Max-Age` 与数据库的绝对过期时间一致。生产 HTTPS 设置 `Secure`，本地回环 HTTP 省略该属性。认证响应使用 `Cache-Control: no-store`。
-4. MidwayJS Middleware 对有效格式的 Cookie 值求哈希，查找未过期、未撤销且用户状态为 `active` 的会话，将用户与会话信息写入请求上下文。业务层继续检查角色和资源归属。`POST /auth/logout` 在数据库撤销当前会话，以相同 Cookie 名与作用域发送 `Max-Age=0`，返回 `204`。账号停用时撤销该账号全部会话，恢复账号后需重新登录。
-5. 所有修改状态的浏览器请求（含注册、登录和 SSE POST）都要求 `Origin` 与配置 `APP_ORIGIN` 的协议、主机、端口精确匹配。来源缺失或不匹配返回 `403`。注册和登录只接受 JSON。已认证的写请求额外要求 `X-CSRF-Token`，服务端以 `SESSION_CSRF_SECRET` 和当前会话 ID 派生 HMAC-SHA-256 值并进行恒时比较。
-6. 登录响应和 `GET /auth/me` 提供当前 CSRF Token，浏览器只在内存保存。会话轮换、过期、撤销或服务端密钥轮换使旧 Token 失效。浏览器在退出或收到会话失效 `401` 时清除 Token，页面重载或密钥轮换后可用有效会话重新获取。前端重新获取 Token 后，由用户决定是否重试写操作。
-7. 开发时浏览器请求 Vite 的相对 `/api/v1` 路径，Vite 代理转发给 MidwayJS 并保留浏览器 `Origin`。生产用同一个 HTTPS 源托管 Web，并将 `/api/` 反代到 MidwayJS。
+- `POST /auth/login` 只接受 `email` 与 `password` 两个字符串，JSON 请求体最多 8 KiB。邮箱复用注册规范化，密码经 NFC 规范化并保留首尾空格。登录允许 1–128 个 Unicode 码点。未知邮箱、错误密码和停用用户统一返回 `401 INVALID_CREDENTIALS`，未知邮箱也执行一次 Argon2id 验证。
+- 登录成功返回 `200`，`GET /auth/me` 对有效会话也返回 `200`。两者均使用 `{ data: { user, csrfToken }, requestId }`。`user` 包含 `id`、`email`、`role`、`status`、`createdAt`。缺失、无效、过期或已撤销的会话在 `/auth/me` 返回 `401 UNAUTHENTICATED`。
+- 登录生成 32 个随机字节的 Base64URL 令牌。数据库仅保存令牌文本的 SHA-256 摘要。事务提交后设置 `ak_hub_session`，同一事务撤销请求携带的有效旧会话。会话默认 7 天绝对过期，由 `SESSION_TTL_SECONDS` 配置，读取会话不会续期。
+- Cookie 使用 `HttpOnly`、`SameSite=Lax`、`Path=/`，省略 `Domain`。公开 HTTPS 来源使用 `Secure`。`Expires` 和 `Max-Age` 对齐会话的绝对到期时间。认证响应使用 `Cache-Control: no-store`。
+- 注册、登录、退出和受保护的 `POST`、`PUT`、`PATCH`、`DELETE` 校验 `Origin` 与 `APP_ORIGIN` 精确匹配。受保护的写入还要求 `X-CSRF-Token`。服务端以 `SESSION_CSRF_SECRET` 和会话 ID 派生 HMAC-SHA-256，并进行恒时比较。CSRF Token 只在浏览器内存保存。会话轮换、过期、撤销或密钥轮换使旧 Token 失效。
+- `POST /auth/logout` 要求空请求体并先检查同源。非空请求体返回 `400 VALIDATION_ERROR`，超过 8 KiB 返回 `413 PAYLOAD_TOO_LARGE`，未在 5 秒内结束的请求体以 `400` 结束。上述校验同样适用于分块传输，并在撤销会话和清除 Cookie 之前完成。对有效会话校验 CSRF 并仅撤销当前会话。会话缺失、过期或已撤销时，同源退出仍清除 Cookie 并返回无响应体的 `204`。清除 Cookie 复用签发属性并设置 `Max-Age=0`。
+- 停用账号必须通过 `SessionService.disableAccount` 在同一事务停用用户并撤销其全部尚未撤销的会话。恢复账号后，旧会话仍返回 `401 UNAUTHENTICATED`，需要重新登录。
+- Upstash Redis 在同一原子操作中检查账号和实际 TCP 对端的限额。默认窗口为 15 分钟，账号有 5 个名额，IP 有 30 次尝试额度。密码校验前预占账号名额，在途校验计入额度。凭据失败保留预占，成功验证有效账号后释放本次预占。进入账号预算检查的请求消耗一次 IP 额度，账号名额释放后 IP 额度仍按原窗口计算。超限返回 `429 RATE_LIMITED` 和 `Retry-After`。Redis 不可用返回 `503 RATE_LIMITER_UNAVAILABLE`。键名用独立的 `LOGIN_RATE_LIMIT_SECRET` 生成，当前只采信 TCP 对端地址。 [登录限流设计](../logs/decisions/0008-auth-hardening.md)
+- 新计数窗口在通过写权限检查并验证有效 TTL 后才发布。发布失败返回 `503 RATE_LIMITER_UNAVAILABLE`，已成功计入的 IP 尝试继续按原窗口过期。正常递增保持原 TTL。对历史遗留且格式有效的无 TTL 计数器，从修复时起补设一个完整窗口，保留当时的计数和账号 epoch。 [计数窗口设计](../logs/decisions/0007-login-rate-limiter.md)
+- 开发时 Vite 转发同源 `/api/v1` 请求并保留浏览器 `Origin`。生产从同一 HTTPS 源提供 Web 和 `/api/`，API 置于反代后。客户端在退出或收到会话失效响应时清除内存中的 CSRF Token，可通过 `/auth/me` 重新取得当前 Token。
 
 ## Markdown 编辑
 

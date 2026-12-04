@@ -9,6 +9,7 @@ export default {
   ...profile,
   keys: appEnv.appKeys,
   appOrigin: appEnv.appOrigin,
+  cookies: { secure: appEnv.appOrigin.startsWith('https:') },
   koa: {
     ...profile.koa,
     port: appEnv.port,

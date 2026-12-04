@@ -16,7 +16,10 @@ export class ApiErrorFilter {
       (error instanceof MidwayHttpError ? error.status : HttpStatus.INTERNAL_SERVER_ERROR);
     const isServerError = status >= HttpStatus.INTERNAL_SERVER_ERROR;
     const requestId = randomUUID();
-    const logFields = { requestId, method: ctx.method, status };
+    const logFields = {
+      requestId, method: ctx.method, status,
+      ...(apiError?.code === 'RATE_LIMITER_UNAVAILABLE' ? { code: apiError.code } : {}),
+    };
 
     // Exception messages and request data can contain credentials.
     if (isServerError) {
@@ -30,7 +33,7 @@ export class ApiErrorFilter {
     }
     ctx.status = status;
     if (apiError?.code === 'RATE_LIMITED') {
-      ctx.set('Retry-After', '1');
+      ctx.set('Retry-After', String(apiError.retryAfterSeconds));
     }
     ctx.body = {
       error: {

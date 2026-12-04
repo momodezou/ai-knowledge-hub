@@ -10,6 +10,12 @@ AI 智能知识库与学习助手。用户可以把学习资料整理到知识�
 - 根据根目录 `.env.example` 配置本地 `.env`，开发项目配置统一从该文件读取。MidwayJS 和 Prisma 显式读取根 `.env`，Vite 仅使用允许公开的配置。Neon 配置和独立影子库的要求见 [部署文档](docs/DEPLOYMENT.md)。
 - 根目录的 `pnpm dev`、`pnpm build` 和 `pnpm test` 调用已接入的子包脚本。独立 Worker 可用 `pnpm --filter @ai-knowledge-hub/api dev:worker` 启动。其余根目录脚本的接入阶段见 [开发计划](docs/DEVELOPMENT_PLAN.md#根目录脚本规划)。
 
+## 前端认证
+
+- 本地通过 `http://localhost:5173` 访问前端。`/login` 登录，`/register` 创建账号，`/app` 打开工作区。Vite 将 `/api/` 转发到 `http://127.0.0.1:7001` 并保留浏览器来源。API 的 `APP_ORIGIN` 需匹配浏览器实际访问的来源。
+- 浏览器通过同源 `/api/v1` 使用服务端 Cookie 会话。生产部署将 `/api/` 交给 API，并为 Web 路由刷新提供 SPA 入口回退。 [部署文档](docs/DEPLOYMENT.md)
+- `pnpm --filter @ai-knowledge-hub/web typecheck`、`pnpm --filter @ai-knowledge-hub/web test` 和 `pnpm --filter @ai-knowledge-hub/web build` 分别验证类型、离线测试与生产构建。前端认证测试注入 HTTP 替身。 [测试计划](docs/TEST_PLAN.md#task-53-前端认证)
+
 ## 项目文档
 
 | 文档 | 内容 |

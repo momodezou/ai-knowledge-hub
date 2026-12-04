@@ -2,18 +2,22 @@ import { HttpStatus } from '@midwayjs/core';
 
 const apiErrors = {
   VALIDATION_ERROR: { status: HttpStatus.BAD_REQUEST, message: '请检查请求参数' },
+  INVALID_CREDENTIALS: { status: HttpStatus.UNAUTHORIZED, message: '邮箱或密码错误' },
+  UNAUTHENTICATED: { status: HttpStatus.UNAUTHORIZED, message: '请先登录' },
   INVALID_ORIGIN: { status: HttpStatus.FORBIDDEN, message: '请求来源无效' },
+  INVALID_CSRF_TOKEN: { status: HttpStatus.FORBIDDEN, message: '请求验证失败' },
   PAYLOAD_TOO_LARGE: { status: HttpStatus.PAYLOAD_TOO_LARGE, message: '请求体过大' },
   UNSUPPORTED_MEDIA_TYPE: { status: HttpStatus.UNSUPPORTED_MEDIA_TYPE, message: '不支持的请求媒体类型' },
   EMAIL_ALREADY_REGISTERED: { status: HttpStatus.CONFLICT, message: '邮箱已被注册' },
   RATE_LIMITED: { status: HttpStatus.TOO_MANY_REQUESTS, message: '请稍后重试' },
+  RATE_LIMITER_UNAVAILABLE: { status: HttpStatus.SERVICE_UNAVAILABLE, message: '登录暂不可用，请稍后重试' },
   INTERNAL_SERVER_ERROR: { status: HttpStatus.INTERNAL_SERVER_ERROR, message: 'Internal Server Error' },
 } as const;
 
 const detailFields = ['body', 'email', 'password'] as const;
 const detailReasons = [
   'required', 'invalid_type', 'invalid_format', 'too_short', 'too_long', 'local_part_too_long', 'unexpected_fields',
-  'weak_password',
+  'weak_password', 'unexpected_body',
 ] as const;
 
 export interface ApiErrorDetail {
@@ -24,7 +28,7 @@ export interface ApiErrorDetail {
 export class ApiError extends Error {
   readonly details: readonly ApiErrorDetail[];
 
-  constructor(readonly code: keyof typeof apiErrors, details: readonly ApiErrorDetail[] = []) {
+  constructor(readonly code: keyof typeof apiErrors, details: readonly ApiErrorDetail[] = [], readonly retryAfterSeconds = 1) {
     super(apiErrors[code].message);
     this.name = 'ApiError';
     this.details = code === 'VALIDATION_ERROR'

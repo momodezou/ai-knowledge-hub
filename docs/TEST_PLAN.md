@@ -37,6 +37,30 @@
 - 测试在 Prisma `User.create` 成功返回时记录本轮 User ID。清理前关闭测试请求入口并等待已进入的处理器结束，在 `finally` 中仅按记录的 ID 删除 Session 和用户，再按同一批 ID 核对残留。未确认归属的邮箱匹配记录只读报告。离线用例覆盖去重、断连后等待已开始处理的请求、未确认归属的保护、清理失败后的核查，以及 pooled/direct 端点白名单。
 - Task 5.1D Recovery 已在获授权的 Neon development 完成真库验收。普通注册 `201`，并发注册各一次 `201` 和 `409`。清理两个已确认用户后，用户、Session、疑似残留均为 0，Prisma 连接已释放。 [本轮验收记录](../logs/daily/2026-12-04.md#task-51d-recovery-注册清理修复与真库验收)
 
+## Task 5.2 登录与 Session
+
+- 离线 HTTP 回归覆盖登录成功、统一 `401`、请求校验、Session 摘要、Cookie、旧会话轮换、过期和撤销、事务失败、来源与 CSRF、退出幂等及健康接口。Redis 测试使用共享替身覆盖双维度并发、窗口预占和释放、来源 IP、`429` 和依赖失败。构建冒烟使用隔离的进程配置，检查生产 Cookie、依赖不可用和弱密钥启动行为。
+- 真库入口 `pnpm --filter @ai-knowledge-hub/api run test:db:auth --development` 需要明确的登录与 Session 写入授权。入口固定检查 Neon development pooled/direct 端点，使用真实 HTTP 注册、登录、查询、退出和数据库会话回查。仅用 Redis 替身，清理由测试应用在创建边界确认的 User ID 限定，等待请求结束并复查残留。
+
+## Task 5.2R 认证补强
+
+- 离线覆盖 PostgreSQL 和 Redis 双依赖组合、Redis 单连接、脱敏失败与关停，以及生产启动对 Redis 和两个独立密钥的校验。用户行锁与事务替身模拟登录和禁用的两种顺序，确认重启用账号后原会话仍然无效。HTTP 回归覆盖 Logout 空体、非空体、超大分块与慢请求，以及拒绝后有效会话和 Cookie 未被撤销。
+- `test:redis` 是独立的真实 Redis 验收入径，覆盖 TLS、PING、同账号与同 IP 并发、成功释放、失败保留、旧 epoch、固定窗口 TTL、按精确归属清理与关闭连接。执行需要仓库内已审核的开发目标、进程级 `REDIS_URL`、独立执行授权和 `--development`。目前运行离线配置与生命周期替身测试。 [执行约定](DEPLOYMENT.md#开发-redis-真库验收)
+- `test:db:auth` 是 PostgreSQL + HTTP 集成。它通过真实 HTTP 验证登录和会话，但 Redis 使用替身。该命令与 `test:redis` 都不会由普通 `pnpm test` 调用。
+
+Task 5.2R-Fix 增加 pg 本地协议替身测试，验证挂起查询后的连接关闭、下轮恢复和两项探针超时后返回 `503`。另覆盖 Redis 重连与并发去重、双时钟 Session 和事务回滚、Logout 持续分块与客户端断开，以及 Redis 预登记、权限失败、部分写入、连接中断和精确清理报告。真实 PostgreSQL 的服务端截止时间与真实 Redis 的 ACL、Lua 执行仍需独立验收。
+
+### Task 5.2R-Fix-2 生产限流 Lua
+
+- 普通 Mocha 通过开发依赖 Fengari 执行原样的生产 Lua，Redis 命令由内存替身提供。验证 IP 和账号初始化遇到 `PEXPIRE` 的错误、返回 `0`、异值及成功但实际缺少 TTL，覆盖写权限拒绝、发布失败、删除与补设 TTL 失败、归属冲突和旧计数修复。验证双重补偿失败后，后续请求可用新的临时键成功预占。Fengari 使用 Lua 5.3，测试覆盖脚本控制流，目标服务行为需另行验证。
+- 真 Redis 故障注入入口是 `pnpm --filter @ai-knowledge-hub/api run test:redis:faults --development`。它和 `test:redis` 共用已审核的开发目标清单和精确归属清理。仅在单独授权后使用清单内的开发端点。注入只影响测试脚本本次执行的命令结果，运行后核对测试键清零。开发验收需核对 Lua 的 `redis.acl_check_cmd` 可用性、`RENAMENX` 的 TTL 转移和计数键权限。 [执行约定](DEPLOYMENT.md#开发-redis-真库验收)
+
+## Task 5.3 前端认证
+
+- Vitest 与 Vue Test Utils 使用 Axios 替身覆盖注册、登录、会话恢复和退出。并发启动检查共享一次 `GET /auth/me`。跨会话的迟到 `401` 保留新登录状态。受保护写入使用内存中的 CSRF Token，登录和注册不附加该请求头，退出请求体为空。
+- 路由和页面用例覆盖受保护入口、已登录访客页跳转、站内返回地址、离线恢复提示、重复提交防护、`429 Retry-After` 和 `503` 提示。注册测试验证邮箱规则和 NFC 规范化后的码点边界，保留密码空格，确认密码仅参与本地校验。
+- 运行 Web TypeScript、Vitest、生产构建和根工作区 API 回归。真实 Cookie 与基础设施集成仍按后端验收流程独立核验。
+
 ## 验收标准
 
 - Day 1 检查根文件、工作区匹配规则、Node.js 版本声明、文档链接、Git 忽略规则和设计一致性。应用接入后运行 `pnpm typecheck`、`pnpm lint`、`pnpm test` 和 `pnpm build`，云环境验收运行 `pnpm check:infra`。各入口接入阶段见 [15 天开发计划](DEVELOPMENT_PLAN.md)。

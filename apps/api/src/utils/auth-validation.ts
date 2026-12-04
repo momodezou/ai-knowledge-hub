@@ -52,6 +52,10 @@ export function normalizeEmail(email: unknown): string {
 }
 
 export function normalizePassword(password: unknown): string {
+  return readPassword(password, 15);
+}
+
+function readPassword(password: unknown, minimumLength: number): string {
   if (password === undefined) {
     invalidField('password', 'required');
   }
@@ -64,7 +68,7 @@ export function normalizePassword(password: unknown): string {
 
   const normalized = password.normalize('NFC');
   const length = Array.from(normalized).length;
-  if (length < 15) {
+  if (length < minimumLength) {
     invalidField('password', 'too_short');
   }
   if (length > 128) {
@@ -74,6 +78,14 @@ export function normalizePassword(password: unknown): string {
 }
 
 export function validateRegistrationInput(input: unknown): RegistrationInput {
+  return validateCredentials(input, normalizePassword);
+}
+
+export function validateLoginInput(input: unknown): RegistrationInput {
+  return validateCredentials(input, password => readPassword(password, 1));
+}
+
+function validateCredentials(input: unknown, validatePassword: (password: unknown) => string): RegistrationInput {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) {
     invalidField('body', 'invalid_type');
   }
@@ -84,6 +96,6 @@ export function validateRegistrationInput(input: unknown): RegistrationInput {
   const fields = input as Record<string, unknown>;
   return {
     email: normalizeEmail(Object.hasOwn(fields, 'email') ? fields.email : undefined),
-    password: normalizePassword(Object.hasOwn(fields, 'password') ? fields.password : undefined),
+    password: validatePassword(Object.hasOwn(fields, 'password') ? fields.password : undefined),
   };
 }

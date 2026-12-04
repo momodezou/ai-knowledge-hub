@@ -16,4 +16,6 @@ Task 5.1B-1 在 Node.js `24.23.0` 环境再次观察到 `NVM4306`。验证改用
 
 Task 5.1D Recovery 再次核实 `pnpm --version` 返回 `NVM4306`。使用工作区已安装的 Prisma、cross-env 和 ts-node 等效执行注册集成脚本，保留 `--development` 参数，未改动 NVM 信任配置。 [恢复验收记录](../daily/2026-12-04.md#task-51d-recovery-注册清理修复与真库验收)
 
+Task 5.2 验证 `pnpm`、`corepack` 和 `npm` 的 NVM 启动入口仍返回 `NVM4306`。通过已批准的 npm 官方注册表下载工作区锁定的独立 pnpm `12.17.0`，按提交的锁文件校验 Windows 构件后安装 `ioredis`。工作区之外的 NVM 信任配置未改动。
+
 [Task 4.1 验证](../daily/day-02.md) · [Task 4.2A 验证](../daily/2026-12-03.md)
