@@ -1,13 +1,17 @@
 import { fileURLToPath } from 'node:url';
 import type { Application, Framework } from '@midwayjs/koa';
-import { close, createApp } from '@midwayjs/mock';
+import { close, createApp, mockProperty, restoreMocks } from '@midwayjs/mock';
+import { appEnv } from '../src/config/env.js';
 
 let app: Application | undefined;
 
 export async function mochaGlobalSetup() {
-  app = await createApp<Framework>({
-    appDir: fileURLToPath(new URL('../', import.meta.url)),
-  });
+  mockProperty(appEnv, 'databaseUrl', undefined);
+  try {
+    app = await createApp<Framework>({ appDir: fileURLToPath(new URL('../', import.meta.url)) });
+  } finally {
+    restoreMocks();
+  }
 }
 
 export async function mochaGlobalTeardown() {

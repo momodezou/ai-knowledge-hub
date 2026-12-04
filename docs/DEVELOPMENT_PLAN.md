@@ -20,6 +20,17 @@
 
 每个阶段完成后执行对应测试并记录进展。架构决定写入 `logs/decisions`，影响后续进度的问题写入 `logs/issues`。
 
+## Day 4 注册基础进度
+
+| 阶段 | 状态 | 交付 |
+| --- | --- | --- |
+| Task 5.1A | 方案已完成 | 核对既有认证设计、数据模型与注册范围 |
+| Task 5.1B-1 | 已实现并验证 | 注册输入校验、Origin 校验基础、统一业务错误和离线回归测试 |
+| Task 5.1C（合并原 5.1B-2 与 5.1B-3） | 已实现 | 注册路由、8 KiB 专用解析、Argon2id、常见弱密码拒绝、有限哈希队列、Prisma 用户创建及并发冲突处理 |
+| Task 5.1D Recovery | Neon development 真库验收已通过 | 按已确认 User ID 清理并复查，验证普通注册、密码校验、并发冲突及零 Session |
+
+仓库已维护小型常见弱密码列表。扩大泄露密码覆盖前需评估名单来源及更新方式。公网开放注册前需完成分布式注册限流设计与验证。
+
 ## 根目录脚本规划
 
 | 脚本 | 当前状态 | 接入阶段与用途 |
@@ -34,3 +45,5 @@
 ## Neon 数据库集成验证
 
 初始迁移应用后，通过 `pnpm --filter @ai-knowledge-hub/api test:db` 显式运行 User 和 Session 集成检查。脚本只接受已核验的 Neon `development` pooled 端点和数据库，使用独立的测试记录验证 CRUD、唯一约束和外键，并在结束时核对残留记录。普通 `pnpm test` 保持离线。
+
+获得真实写入授权后，通过 `pnpm --filter @ai-knowledge-hub/api run test:db:registration --development` 单独验证注册。入口检查 Neon development 的 pooled/direct 目标及 API 实际连接配置。通过 HTTP 创建随机测试账号、回查 PHC 并验证并发重复注册。清理范围由 Prisma 创建成功后记录的 User ID 限定，按原 ID 复查残留。 [验收证据](../logs/daily/2026-12-04.md#task-51d-recovery-注册清理修复与真库验收)

@@ -1,47 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { parseEnv } from 'node:util';
 import type { Prisma } from '../src/generated/prisma/client.js';
 import type { DatabaseClient } from '../src/infrastructure/database/prisma.types.js';
+import { CheckError, check, readDevelopmentUrl, verifyDevelopmentTarget } from './development-db.js';
 
 // Driver debug output can contain connection details.
 delete process.env.DEBUG;
 const { Prisma: prismaRuntime } = await import('../src/generated/prisma/client.js');
 const { createPrismaClient } = await import('../src/infrastructure/database/prisma.factory.js');
-
-const developmentEndpoint = 'ep-noisy-dream-bi6irmmq';
-const developmentHost = `${developmentEndpoint}-pooler.c-5.ap-southeast-1.aws.neon.tech`;
-const developmentDatabase = 'neondb';
-
-class CheckError extends Error {}
-
-function check(condition: unknown, message: string): asserts condition {
-  if (!condition) {
-    throw new CheckError(message);
-  }
-}
-
-async function readDevelopmentUrl(): Promise<string> {
-  const env = parseEnv(await readFile(new URL('../../../.env', import.meta.url), 'utf8'));
-  const databaseUrl = env.DATABASE_URL?.trim();
-  check(databaseUrl, 'DATABASE_URL is required in the root .env');
-  check((process.env.DATABASE_URL?.trim() ?? databaseUrl) === databaseUrl,
-    'Inherited DATABASE_URL differs from the root .env');
-
-  const url = URL.parse(databaseUrl);
-  const sslModes = url?.searchParams.getAll('sslmode') ?? [];
-  check(
-    url && ['postgresql:', 'postgres:'].includes(url.protocol) && url.hostname === developmentHost &&
-    url.pathname === `/${developmentDatabase}` && (!url.port || url.port === '5432') &&
-    url.username && url.password && !url.hash &&
-    sslModes.length === 1 && ['require', 'verify-ca', 'verify-full'].includes(sslModes[0]) &&
-    url.searchParams.getAll('schema').every(schema => schema === 'public') &&
-    !['host', 'hostaddr', 'port', 'database', 'dbname', 'options', 'service'].some(key => url.searchParams.has(key)),
-    `DATABASE_URL must use the verified Neon development pooled endpoint ${developmentEndpoint} and database ${developmentDatabase}`,
-  );
-  url.port = '5432';
-  return url.href;
-}
 
 function reportFailure(check: string, error: unknown): void {
   if (error instanceof CheckError) {
@@ -181,13 +146,7 @@ async function main(): Promise<void> {
   const databaseUrl = await readDevelopmentUrl();
   const client = createPrismaClient({ databaseUrl, pool: { max: 1, connectionTimeoutMillis: 15_000, query_timeout: 10_000 } });
   try {
-    const [target] = await client.$queryRaw<Array<{ database: string; schema: string; primary: boolean; writable: boolean }>>`
-      SELECT current_database() AS database, current_schema() AS schema,
-             NOT pg_is_in_recovery() AS primary, current_setting('transaction_read_only') = 'off' AS writable
-    `;
-    check(target?.database === developmentDatabase && target.schema === 'public' && target.primary && target.writable,
-      'The connected target is not the expected writable development database and schema');
-    console.log(`Neon development pooled target verified: ${developmentEndpoint}, ${developmentDatabase}`);
+    await verifyDevelopmentTarget(client);
     await verifyCrud(client);
   } finally {
     try {

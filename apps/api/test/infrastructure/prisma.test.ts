@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Framework } from '@midwayjs/koa';
 import { mockProperty, restoreMocks } from '@midwayjs/mock';
 import { afterEach, describe, it } from 'mocha';
 import pg from 'pg';
@@ -48,7 +49,9 @@ describe('Prisma data access', () => {
     const configuration = new MainConfiguration();
     configuration.app = getApp();
     configuration.prismaProvider = new PrismaProvider();
+    configuration.koaFramework = await getApp().getApplicationContext().getAsync(Framework);
     mockProperty(configuration.app, 'useFilter', () => undefined);
+    mockProperty(configuration.koaFramework.getMiddleware(), 'insertBefore', () => undefined);
     mockProperty(appEnv, 'databaseUrl', databaseUrl);
 
     await configuration.onReady();

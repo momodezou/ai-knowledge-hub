@@ -16,6 +16,7 @@
     "start:worker": "cross-env NODE_ENV=production node ./dist/worker/main.js",
     "test": "pnpm run prisma:generate && cross-env NODE_ENV=unittest mocha",
     "test:db": "pnpm run prisma:generate && node --loader ts-node/esm ./scripts/test-db.ts",
+    "test:db:registration": "pnpm run prisma:generate && cross-env NODE_ENV=unittest node --loader ts-node/esm ./scripts/test-registration-db.ts",
     "typecheck": "pnpm run prisma:generate && tsc --project tsconfig.json --noEmit",
     "check:neon": "pnpm run prisma:generate && node --loader ts-node/esm ./scripts/check-neon.ts",
     "prisma:generate": "prisma generate --config prisma.config.ts",

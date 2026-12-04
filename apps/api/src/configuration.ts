@@ -5,6 +5,7 @@ import UnittestConfig from './config/config.unittest.js';
 import { appEnv } from './config/env.js';
 import { ApiErrorFilter } from './filter/api-error.filter.js';
 import { PrismaProvider } from './infrastructure/database/prisma.provider.js';
+import { RegistrationBodyMiddleware } from './middleware/registration-body.middleware.js';
 
 @Configuration({
   imports: [koa],
@@ -18,9 +19,18 @@ export class MainConfiguration {
   @Inject()
   prismaProvider!: PrismaProvider;
 
+  @Inject()
+  koaFramework!: koa.Framework;
+
   async onReady(): Promise<void> {
     this.prismaProvider.initialize(appEnv.databaseUrl);
     this.app.useFilter([ApiErrorFilter]);
+    const middleware = this.koaFramework.getMiddleware();
+    const bodyParserIndex = middleware.findItemIndex('bodyParser');
+    if (bodyParserIndex < 0) {
+      throw new Error('Koa bodyParser is required to order the registration middleware.');
+    }
+    middleware.insertBefore(RegistrationBodyMiddleware, bodyParserIndex);
   }
 
   async onServerReady(): Promise<void> {

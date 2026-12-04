@@ -7,6 +7,7 @@
 - [Day 1 工作区、设计与 API 基线](daily/day-01.md)
 - [Day 2 Neon 连接与 readiness](daily/day-02.md)
 - [2026-12-03 影子库、初始迁移与日志启用](daily/2026-12-03.md)
+- [2026-12-04 注册校验、密码安全与注册接口](daily/2026-12-04.md)
 
 ## Architecture Decisions
 
@@ -28,5 +29,7 @@
 - [0003 Vite 生产构建包体积警告](issues/0003-vite-chunk-size-warning.md)（Deferred）
 - [0004 Neon 分支归属需要人工核验](issues/0004-neon-branch-verification.md)（Resolved）
 - [0005 Prisma 初始迁移预览的数据库副作用](issues/0005-prisma-migration-preview.md)（Resolved）
+- [0006 Koa 请求体解析异常状态丢失](issues/0006-koa-body-parser-status.md)（Open）
+- [0007 注册集成测试清理未按本轮用户 ID 限定](issues/0007-registration-fixture-cleanup.md)（Resolved）
 
 每次完成任务时更新对应的 daily。涉及决策或问题时更新已有记录，新增记录后补充本索引。日志只记录脱敏的证据，不保存凭据、完整连接串或用户私有数据。维护要求见 [开发规范](../AGENTS.md#12-开发日志维护)。

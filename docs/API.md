@@ -55,6 +55,32 @@
 
 `GET /health/ready` 在 PostgreSQL 可用时返回 `200` 和 `data.status: "ready"`，查询失败或超时时返回 `503` 和 `data.status: "not ready"`。两种响应均包含 `requestId` 和 `Cache-Control: no-store`。
 
+## 用户注册
+
+`POST /api/v1/auth/register` 创建普通用户账号。请求只接受 `email` 与 `password`，响应采用统一 JSON 契约。
+
+- 请求体为 `application/json` 对象，只接收必填字符串 `email` 和 `password`。邮箱去除首尾空白后接受 ASCII 点分本地部分和合法的多标签域名，总长至多 254 字符，本地部分至多 64 字符。整址转小写，保留 `+`、`.`、`-`，不按供应商改写地址。
+- 密码先做 Unicode NFC 规范化，再按 Unicode 码点计数，接受 15 至 128 个码点并保留首尾空格。密码无需混用不同字符类别。应用使用项目内维护的常见弱密码列表，按完整密码比较，忽略名单匹配的 ASCII 大小写，同时拒绝由同一 Unicode 码点重复组成的密码。名单覆盖明显的数字序列、键盘序列与常见短语重复，不覆盖完整的泄露密码语料。
+- 注册读取 `Origin` 请求头并与 `APP_ORIGIN` 的序列化 HTTP(S) 来源精确比较。缺失、无效、多个或不匹配的来源返回 `403`。`X-Forwarded-*` 不参与来源校验。
+- 创建成功返回 `201`，遵循 `{ data, requestId }` 结构，`data` 仅含 `id`、`email`、`role`、`status` 和 `createdAt`。`role` 为 `user`，`status` 为 `active`。注册响应使用 `Cache-Control: no-store`，注册流程只创建账号。
+- API 异步计算 Argon2id v19，起始参数为 19,456 KiB 内存、2 次迭代与并行度 1。每个密码使用 16 字节随机盐和 32 字节摘要，数据库保存使用标准无填充 Base64 的 PHC 字符串。邮箱预查命中直接返回 `409`，并发写入由 `users_email_key` 唯一索引裁决。
+
+| HTTP 状态 | `error.code` | 触发条件 |
+| --- | --- | --- |
+| `400` | `VALIDATION_ERROR` | JSON 语法、请求对象或字段校验失败 |
+| `403` | `INVALID_ORIGIN` | 注册来源校验失败 |
+| `413` | `PAYLOAD_TOO_LARGE` | 超过注册路由的请求体字节上限 |
+| `415` | `UNSUPPORTED_MEDIA_TYPE` | 注册请求媒体类型不受支持 |
+| `409` | `EMAIL_ALREADY_REGISTERED` | 规范化邮箱已注册 |
+| `429` | `RATE_LIMITED` | 注册哈希队列已满，附带 `Retry-After: 1` |
+| `500` | `INTERNAL_SERVER_ERROR` | 内部处理失败 |
+
+`VALIDATION_ERROR` 可携带 `error.details`。注册字段标识为 `body`、`email` 和 `password`，原因使用固定标识 `required`、`invalid_type`、`invalid_format`、`too_short`、`too_long`、`local_part_too_long`、`unexpected_fields` 或 `weak_password`。错误响应和异常日志均省略原始字段值、请求体、密码哈希和底层错误原文。
+
+注册中间件在内置 `bodyParser` 前检查 Origin 和媒体类型，仅允许 UTF-8 `application/json`，请求体使用未压缩的传输内容。中间件按实际读取字节限制为 8 KiB，覆盖分块请求，并将解析结果交给 Controller。其他接口继续使用应用级解析配置。 [解析问题记录](../logs/issues/0006-koa-body-parser-status.md)
+
+每个 API 进程最多同时执行两个注册哈希，另外允许十个等待任务。公网开放前仍需配置独立的分布式注册限流。`409` 会暴露邮箱是否已经注册。
+
 ## Cookie Session 与 CSRF
 
 1. `POST /auth/login` 按规范化账号标识和来源 IP 两个维度在共享存储原子计数，来源 IP 仅采信受信任代理链。超限返回 `429` 和 `Retry-After`，窗口结束后可重试。未知账号、停用账号和密码错误采用相同的通用 `401` 响应，避免泄露账号状态。 [OWASP 登录限制指南](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#login-throttling)

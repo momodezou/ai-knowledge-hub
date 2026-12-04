@@ -12,4 +12,8 @@ Task 4.1 和 Task 4.2A 执行 `pnpm --version` 时，Windows 上的 NVM 信任�
 
 Task 4.2B-1 再次确认 `NVM4306`，本轮验证继续使用项目已安装的工具，问题状态保持 `Open`。
 
+Task 5.1B-1 在 Node.js `24.23.0` 环境再次观察到 `NVM4306`。验证改用工作区已安装的 Prisma、TypeScript 和 Mocha 入口，问题状态保持 `Open`。 [Task 5.1B-1 验证](../daily/2026-12-04.md)
+
+Task 5.1D Recovery 再次核实 `pnpm --version` 返回 `NVM4306`。使用工作区已安装的 Prisma、cross-env 和 ts-node 等效执行注册集成脚本，保留 `--development` 参数，未改动 NVM 信任配置。 [恢复验收记录](../daily/2026-12-04.md#task-51d-recovery-注册清理修复与真库验收)
+
 [Task 4.1 验证](../daily/day-02.md) · [Task 4.2A 验证](../daily/2026-12-03.md)
