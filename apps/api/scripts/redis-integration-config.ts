@@ -2,8 +2,10 @@ import { check } from './development-db.js';
 
 type DevelopmentRedisTarget = Readonly<{ hostname: string; port: number; tls: true }>;
 
-// Populate only after the development endpoint has been independently verified and reviewed.
-const approvedDevelopmentTargets: readonly DevelopmentRedisTarget[] = [];
+// Task 5.4D-R1 confirmed this development endpoint with an authorized read-only probe.
+const approvedDevelopmentTargets: readonly DevelopmentRedisTarget[] = [
+  { hostname: 'splendid-parrot-150699.upstash.io', port: 6379, tls: true },
+];
 
 export function validateRedisTestTarget(
   args: string[], env: NodeJS.Dict<string>, targets = approvedDevelopmentTargets,
@@ -13,9 +15,9 @@ export function validateRedisTestTarget(
   check(targets.length > 0, 'No reviewed development Redis endpoint is configured');
   const value = env.REDIS_URL?.trim();
   const url = value && URL.parse(value);
-  check(url && url.protocol === 'rediss:' && url.port && !url.search && !url.hash &&
+  check(url && url.protocol === 'rediss:' && url.port && url.password && !url.search && !url.hash &&
     ['', '/', '/0'].includes(url.pathname) &&
     targets.some(target => target.tls && url.hostname === target.hostname && Number(url.port) === target.port),
-    'REDIS_URL must match a reviewed development Redis TLS hostname and explicit port');
+    'REDIS_URL must include a password and match a reviewed development Redis TLS hostname and explicit port');
   return url.href;
 }

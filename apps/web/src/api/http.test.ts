@@ -91,8 +91,14 @@ describe('http', () => {
     const expire = vi.fn()
     const disconnect = connectHttpAuth({ snapshot: () => ({ csrfToken: 'fixture-csrf', revision: 3 }), expire })
     try {
-      for (const [status, code] of [[401, 'INVALID_CREDENTIALS'], [503, 'RATE_LIMITER_UNAVAILABLE'], [429, 'RATE_LIMITED'], [401, 'UNAUTHENTICATED']] as const) {
-        const request = http.get('/protected', {
+      for (const [url, status, code] of [
+        ['/protected', 401, 'INVALID_CREDENTIALS'],
+        ['/protected', 503, 'RATE_LIMITER_UNAVAILABLE'],
+        ['/protected', 429, 'RATE_LIMITED'],
+        ['/auth/me', 401, 'UNAUTHENTICATED'],
+        ['/protected', 401, 'UNAUTHENTICATED'],
+      ] as const) {
+        const request = http.get(url, {
           adapter: async config => {
             throw new AxiosError('fixture failure', undefined, config, undefined, {
               config, data: { error: { code, message: 'fixture' }, requestId: 'fixture' }, status,

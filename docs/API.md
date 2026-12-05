@@ -91,7 +91,7 @@
 - `POST /auth/logout` 要求空请求体并先检查同源。非空请求体返回 `400 VALIDATION_ERROR`，超过 8 KiB 返回 `413 PAYLOAD_TOO_LARGE`，未在 5 秒内结束的请求体以 `400` 结束。上述校验同样适用于分块传输，并在撤销会话和清除 Cookie 之前完成。对有效会话校验 CSRF 并仅撤销当前会话。会话缺失、过期或已撤销时，同源退出仍清除 Cookie 并返回无响应体的 `204`。清除 Cookie 复用签发属性并设置 `Max-Age=0`。
 - 停用账号必须通过 `SessionService.disableAccount` 在同一事务停用用户并撤销其全部尚未撤销的会话。恢复账号后，旧会话仍返回 `401 UNAUTHENTICATED`，需要重新登录。
 - Upstash Redis 在同一原子操作中检查账号和实际 TCP 对端的限额。默认窗口为 15 分钟，账号有 5 个名额，IP 有 30 次尝试额度。密码校验前预占账号名额，在途校验计入额度。凭据失败保留预占，成功验证有效账号后释放本次预占。进入账号预算检查的请求消耗一次 IP 额度，账号名额释放后 IP 额度仍按原窗口计算。超限返回 `429 RATE_LIMITED` 和 `Retry-After`。Redis 不可用返回 `503 RATE_LIMITER_UNAVAILABLE`。键名用独立的 `LOGIN_RATE_LIMIT_SECRET` 生成，当前只采信 TCP 对端地址。 [登录限流设计](../logs/decisions/0008-auth-hardening.md)
-- 新计数窗口在通过写权限检查并验证有效 TTL 后才发布。发布失败返回 `503 RATE_LIMITER_UNAVAILABLE`，已成功计入的 IP 尝试继续按原窗口过期。正常递增保持原 TTL。对历史遗留且格式有效的无 TTL 计数器，从修复时起补设一个完整窗口，保留当时的计数和账号 epoch。 [计数窗口设计](../logs/decisions/0007-login-rate-limiter.md)
+- 新窗口的临时键通过 `SET NX PX` 在创建时取得 TTL，校验后发布。Redis 提供 Lua ACL 函数时预检本次写入和清理权限。函数缺失时依靠命令自身的权限检查，任一步失败返回 `503 RATE_LIMITER_UNAVAILABLE`。已成功计入的 IP 尝试按原窗口过期。计数更新保留原 TTL，遗留的无 TTL 计数器从修复时起补设一个完整窗口。账号按 epoch 和单次预占标识释放，重复释放不影响其他尝试。 [计数窗口设计](../logs/decisions/0009-upstash-lua-counter-compatibility.md)
 - 开发时 Vite 转发同源 `/api/v1` 请求并保留浏览器 `Origin`。生产从同一 HTTPS 源提供 Web 和 `/api/`，API 置于反代后。客户端在退出或收到会话失效响应时清除内存中的 CSRF Token，可通过 `/auth/me` 重新取得当前 Token。
 
 ## Markdown 编辑

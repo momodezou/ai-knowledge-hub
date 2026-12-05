@@ -113,7 +113,8 @@ http.interceptors.request.use((config) => {
   if (!pathname.startsWith(`${apiBase}/`)) return config
 
   const { csrfToken, revision } = auth.snapshot()
-  requestAuth.set(config, { owner: auth, revision })
+  // The store associates /auth/me responses with the revision that started the check.
+  if (pathname !== `${apiBase}/auth/me`) requestAuth.set(config, { owner: auth, revision })
   if (publicWrites.has(pathname)) {
     config.headers.delete('X-CSRF-Token')
   } else if (csrfToken && writeMethods.has(config.method ?? '')) {

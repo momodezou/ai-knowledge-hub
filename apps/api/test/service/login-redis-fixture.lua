@@ -4,16 +4,22 @@ ARGV = { "5", "30", "900000", "epoch" }
 local keys, writes = {}, {}
 local denied, faults = {}, {}
 
-local function allowed(command, key)
+local function allowed(command, key, destination)
   return not denied[command .. ":" .. key]
+    and (command ~= "RENAMENX" or not denied["RENAMENX-target:" .. destination])
 end
 
 local handlers = {
   GET = function(key)
+    assert(not keys[key] or not keys[key].hash, "WRONGTYPE")
     return keys[key] and keys[key].value or false
   end,
   HGET = function(key, field)
+    assert(not keys[key] or keys[key].hash, "WRONGTYPE")
     return keys[key] and keys[key].hash[field] or false
+  end,
+  TYPE = function(key)
+    return { ok = keys[key] and (keys[key].hash and "hash" or "string") or "none" }
   end,
   PTTL = function(key)
     return keys[key] and (keys[key].ttl or -1) or -2
@@ -21,30 +27,22 @@ local handlers = {
   EXISTS = function(key)
     return keys[key] and 1 or 0
   end,
-  INCR = function(key)
-    keys[key] = keys[key] or { value = "0" }
-    local value = tonumber(keys[key].value) + 1
-    keys[key].value = tostring(value)
-    return value
-  end,
-  HSET = function(key, field1, value1, field2, value2)
-    assert(not keys[key])
-    keys[key] = { hash = { [field1] = value1, [field2] = tostring(value2) } }
-    return 2
-  end,
-  HINCRBY = function(key, field, delta)
-    local value = tonumber(keys[key].hash[field] or "0") + delta
-    keys[key].hash[field] = tostring(value)
-    return value
+  SET = function(key, value, option, ttl, condition)
+    if option == "PX" then
+      assert(condition == "NX" and ttl > 0)
+      if keys[key] then return false end
+      keys[key] = { value = value, ttl = ttl }
+    else
+      assert(option == "XX" and ttl == "KEEPTTL")
+      if not keys[key] then return false end
+      assert(keys[key].ttl, "counter update requires a TTL")
+      keys[key] = { value = value, ttl = keys[key].ttl }
+    end
+    return { ok = "OK" }
   end,
   PEXPIRE = function(key, milliseconds)
     if not keys[key] then return 0 end
     keys[key].ttl = milliseconds
-    return 1
-  end,
-  EXPIRE = function(key, seconds)
-    if not keys[key] then return 0 end
-    keys[key].ttl = seconds * 1000
     return 1
   end,
   RENAMENX = function(key, destination)
@@ -60,15 +58,15 @@ local handlers = {
   end
 }
 
-local read = { GET = true, HGET = true, PTTL = true, EXISTS = true }
+local read = { GET = true, HGET = true, TYPE = true, PTTL = true, EXISTS = true }
 redis = {
   acl_check_cmd = allowed,
   call = function(command, key, ...)
-    assert(allowed(command, key), "ACL denial")
+    assert(allowed(command, key, ...), "NOPERM")
     if not read[command] then writes[#writes + 1] = command .. ":" .. key end
     local fault = faults[command .. ":" .. key]
     if fault then
-      local result = fault()
+      local result = fault(...)
       if result ~= nil then return result end
     end
     return handlers[command](key, ...)

@@ -85,6 +85,40 @@ describe('Shared login Redis provider and readiness (offline driver double)', ()
     provider.close();
   });
 
+  for (const [name, failure, category, stagingRetained] of [
+    ['top-level NOPERM', 'NOPERM [login staging retained]', 'permission_denied', true],
+    ['Lua ACL command denial', "ERR ACL failure in script: User fixture has no permissions to run the 'set' command",
+      'permission_denied', false],
+    ['Lua ACL key denial', 'ERR user_script:14: ACL failure in script: No permissions to access a key',
+      'permission_denied', false],
+    ['ordinary Lua failure', 'ERR user_script:14: invalid counter', 'lua_error', false],
+    ['unverified staging TTL', 'ERR user_script:14: [login staging ttl unverified] NOPERM',
+      'staging_ttl_unverified', false],
+    ['timeout', 'Command timed out', 'timeout', false],
+  ] as const) {
+    it(`classifies ${name} without storing the Redis error text`, async () => {
+      const { provider, handshake, fakeClient } = redisFixture();
+      fakeClient.eval = async () => {
+        const error = new Error(`${failure}: ${fixtureUrl}`);
+        error.name = 'ReplyError';
+        throw error;
+      };
+      try {
+        handshake.resolve();
+        await assert.rejects(provider.eval('fixture', [], []), (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.equal(error.message, 'Login Redis unavailable');
+          assert.equal(error.cause, undefined);
+          assert.deepEqual({ ...error }, { category, stagingRetained });
+          assert.ok(!error.stack?.includes(fixtureUrl));
+          return true;
+        });
+      } finally {
+        provider.close();
+      }
+    });
+  }
+
   for (const stalled of ['connect', 'ping'] as const) {
     it(`discards a stalled Redis ${stalled} socket and reconnects for the next readiness probe`, async () => {
       let opened = 0;

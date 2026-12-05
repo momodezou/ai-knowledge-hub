@@ -2,8 +2,39 @@ import { isIP } from 'node:net';
 import { Provide, Scope, ScopeEnum } from '@midwayjs/core';
 import { Redis } from 'ioredis';
 import { appEnv } from '../../config/env.js';
+import { disableRedisDebug } from './redis-debug.js';
+
+type RedisFailure = 'permission_denied' | 'lua_error' | 'timeout' | 'unavailable' | 'staging_ttl_unverified';
+const handshakeErrors = new WeakMap<Redis, LoginRedisError>();
+
+export class LoginRedisError extends Error {
+  constructor(readonly category: RedisFailure, readonly stagingRetained: boolean) {
+    super('Login Redis unavailable');
+  }
+}
+
+function sanitizeFailure(error: unknown): LoginRedisError {
+  if (error instanceof LoginRedisError) return error;
+  const message = error instanceof Error ? error.message : '';
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  if (message.includes('[login staging ttl unverified]')) {
+    return new LoginRedisError('staging_ttl_unverified', false);
+  }
+  const stagingRetained = message.includes('[login staging retained]');
+  if (code === 'ETIMEDOUT' || /timed out|socket timeout|deadline exceeded/i.test(message)) {
+    return new LoginRedisError('timeout', stagingRetained);
+  }
+  if (/\bNOPERM\b|\bACL failure in script:|Login counter command unavailable/i.test(message)) {
+    return new LoginRedisError('permission_denied', stagingRetained);
+  }
+  if (error instanceof Error && error.name === 'ReplyError') {
+    return new LoginRedisError('lua_error', stagingRetained);
+  }
+  return new LoginRedisError('unavailable', stagingRetained);
+}
 
 export function createLoginRedisClient(url: string): Redis {
+  disableRedisDebug();
   const { protocol, hostname } = new URL(url);
   const tls = protocol === 'rediss:' ? {
     rejectUnauthorized: true,
@@ -22,7 +53,11 @@ export function createLoginRedisClient(url: string): Redis {
     retryStrategy: () => null,
   });
   // Surface sanitized command failures instead of logging the driver's connection details.
-  client.on('error', () => {});
+  client.on('error', error => {
+    if (client.status === 'connecting' || client.status === 'connect') {
+      handshakeErrors.set(client, sanitizeFailure(error));
+    }
+  });
   return client;
 }
 
@@ -95,6 +130,10 @@ export class LoginRedisProvider {
       if (!this.connecting && (!this.client || this.client.status === 'end')) {
         const opening = this.client = this.createClient(redisUrl);
         this.connecting = this.withDeadline(opening, () => opening.connect(), this.connectionDeadlineMs)
+          .catch((error: unknown) => {
+            const failure = sanitizeFailure(error);
+            throw failure.category === 'unavailable' ? handshakeErrors.get(opening) ?? failure : failure;
+          })
           .finally(() => { this.connecting = undefined; });
       }
       await this.connecting;
@@ -102,8 +141,8 @@ export class LoginRedisProvider {
         throw new Error('Redis connection not ready');
       }
       return await command(this.client);
-    } catch {
-      throw new Error('Login Redis unavailable');
+    } catch (error) {
+      throw sanitizeFailure(error);
     }
   }
 }

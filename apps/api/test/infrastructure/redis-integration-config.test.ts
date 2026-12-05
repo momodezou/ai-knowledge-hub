@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { Socket } from 'node:net';
 import { describe, it } from 'mocha';
 import { validateRedisTestTarget } from '../../scripts/redis-integration-config.js';
+import { closeRedisConnection } from '../../scripts/redis-integration-runner.js';
 
 const targets = [{ hostname: 'dev-redis.example.invalid', port: 6379, tls: true }] as const;
 const environment = { REDIS_URL: 'rediss://synthetic-user:synthetic-password@dev-redis.example.invalid:6379' };
@@ -20,14 +23,29 @@ describe('Redis integration safety guards (offline)', () => {
     }, []), /No reviewed development Redis endpoint/);
   });
 
+  it('uses the reviewed development target from the repository and still rejects production mode', () => {
+    const dev = {
+      NODE_ENV: 'local',
+      REDIS_URL: 'rediss://synthetic-user:synthetic-password@splendid-parrot-150699.upstash.io:6379',
+    };
+    assert.equal(validateRedisTestTarget(['--development'], dev), dev.REDIS_URL);
+    for (const NODE_ENV of ['production', ' Prod ']) {
+      assert.throws(() => validateRedisTestTarget(['--development'], { ...dev, NODE_ENV }), /production mode/);
+    }
+    assert.throws(() => validateRedisTestTarget(['--development'], {
+      REDIS_URL: environment.REDIS_URL, REDIS_TEST_ALLOWED_HOST: targets[0].hostname, REDIS_TEST_URL: environment.REDIS_URL,
+    }), /REDIS_URL/);
+  });
+
   for (const [label, url] of [
-    ['production host', 'rediss://production.example.invalid:6379'],
-    ['wrong port', 'rediss://dev-redis.example.invalid:16379'],
-    ['different host on the same port', 'rediss://other.example.invalid:6379'],
-    ['plaintext', 'redis://dev-redis.example.invalid:6379'],
-    ['missing explicit port', 'rediss://dev-redis.example.invalid'],
-    ['alternate database', 'rediss://dev-redis.example.invalid:6379/1'],
-    ['URL option', 'rediss://dev-redis.example.invalid:6379?tls=false'],
+    ['production host', environment.REDIS_URL.replace('dev-redis', 'production')],
+    ['wrong port', environment.REDIS_URL.replace('6379', '16379')],
+    ['different host on the same port', environment.REDIS_URL.replace('dev-redis', 'other')],
+    ['plaintext', environment.REDIS_URL.replace('rediss:', 'redis:')],
+    ['missing explicit port', environment.REDIS_URL.replace(':6379', '')],
+    ['alternate database', environment.REDIS_URL + '/1'],
+    ['URL option', environment.REDIS_URL + '?tls=false'],
+    ['missing password', environment.REDIS_URL.replace(':synthetic-password', '')],
   ]) {
     it(`rejects the ${label}`, () => {
       assert.throws(() => validateRedisTestTarget(['--development'], { REDIS_URL: url }, targets), /REDIS_URL/);
@@ -48,4 +66,24 @@ describe('Redis integration safety guards (offline)', () => {
       return true;
     });
   });
+});
+
+describe('Development Redis connection release (offline)', () => {
+  for (const withStream of [true, false]) {
+    it(`confirms the driver ended ${withStream ? 'and the socket closed' : 'before opening a socket'}`, async () => {
+      const stream = withStream ? new Socket() : undefined;
+      const events = new EventEmitter();
+      const client = Object.assign(events, {
+        status: 'connecting' as 'connecting' | 'end',
+        stream,
+        disconnect() {
+          this.status = 'end';
+          events.emit('end');
+        },
+      });
+      assert.equal(await closeRedisConnection(client), true);
+      assert.equal(client.listenerCount('end'), 0);
+      if (stream) assert.equal(stream.closed, true);
+    });
+  }
 });

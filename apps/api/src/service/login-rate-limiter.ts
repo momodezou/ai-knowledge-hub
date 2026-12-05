@@ -1,20 +1,80 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import { Inject, Provide } from '@midwayjs/core';
+import { Inject, Logger, Provide } from '@midwayjs/core';
+import type { ILogger } from '@midwayjs/logger';
 import { appEnv } from '../config/env.js';
 import { ApiError } from '../errors/api-error.js';
-import { LoginRedisProvider } from '../infrastructure/redis/login-redis.provider.js';
+import { LoginRedisError, LoginRedisProvider } from '../infrastructure/redis/login-redis.provider.js';
 
-// Count all admitted IP attempts and reserve an account slot before running Argon2.
-// Account reservations are kept on credential failure and released on success or app failure.
+const accountCounter = `
+local aclCheck = redis.acl_check_cmd
+assert(aclCheck == nil or type(aclCheck) == "function", "Invalid login ACL helper")
+local function requirePermission(...)
+  if aclCheck ~= nil then
+    local allowed = aclCheck(...)
+    assert(type(allowed) == "boolean", "Invalid login ACL result")
+    assert(allowed, "Login counter command unavailable")
+  end
+end
+
+local function isSetOk(reply)
+  return type(reply) == "table" and reply.ok == "OK"
+end
+
+local function readAccount(key)
+  local kind = redis.call("TYPE", key).ok
+  if kind == "none" then return { attempts = 0, reservations = {} } end
+
+  local epoch, count, ids
+  if kind == "hash" then
+    epoch = redis.call("HGET", key, "epoch")
+    count = redis.call("HGET", key, "attempts") or "0"
+    ids = ""
+  else
+    assert(kind == "string", "Invalid account login counter type")
+    epoch, count, ids = string.match(redis.call("GET", key), "^v2:([%w_-]+):(%d+):(.*)$")
+  end
+  local attempts = tonumber(count)
+  assert(type(epoch) == "string" and string.match(epoch, "^[%w_-]+$"), "Invalid account login counter epoch")
+  assert(attempts and attempts >= 0 and attempts % 1 == 0, "Invalid account login counter")
+  local reservations = {}
+  local seen = {}
+  for id in string.gmatch(ids, "[%w_-]+") do
+    assert(not seen[id], "Duplicate login reservation ID")
+    seen[id] = true
+    reservations[#reservations + 1] = id
+  end
+  assert(table.concat(reservations, ",") == ids and #reservations <= attempts, "Invalid login reservation list")
+  return { epoch = epoch, attempts = attempts, reservations = reservations }
+end
+
+local function encodeAccount(state)
+  return "v2:" .. state.epoch .. ":" .. state.attempts .. ":" .. table.concat(state.reservations, ",")
+end
+
+local function updateCounter(key, value)
+  assert(isSetOk(redis.call("SET", key, value, "XX", "KEEPTTL")), "Could not update login counter")
+end
+`;
+
+// Count the IP attempt first and reserve a cancellable account slot before running Argon2.
 export const reserveLoginAttempt = `
+${accountCounter}
 local account, source, staging = KEYS[1], KEYS[2], KEYS[3]
 local accountLimit, ipLimit, window = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
-assert(staging and staging ~= account and staging ~= source and account ~= source, "Invalid login counter keys")
+local reservation = ARGV[4]
+assert(account and source and staging and staging ~= account and staging ~= source and account ~= source, "Invalid login counter keys")
 assert(window and window > 0 and window % 1 == 0, "Invalid login counter window")
-local fallbackSeconds = math.max(1, math.floor(window / 1000))
+assert(accountLimit and accountLimit > 0 and accountLimit % 1 == 0
+   and ipLimit and ipLimit > 0 and ipLimit % 1 == 0, "Invalid login counter limits")
+assert(type(reservation) == "string" and string.match(reservation, "^[%w_-]+$"), "Invalid login reservation ID")
 
-local function requirePermission(...)
-  assert(redis.acl_check_cmd(...), "Login counter command unavailable")
+local function preflightCounter(key, ttl, value)
+  if ttl == -2 then
+    requirePermission("SET", staging, value, "PX", window, "NX")
+    requirePermission("RENAMENX", staging, key)
+  else
+    requirePermission("SET", key, value, "XX", "KEEPTTL")
+  end
 end
 
 local function retryAfter(ttl)
@@ -34,86 +94,92 @@ local function repairLegacyTtl(key, ttl)
   return repaired
 end
 
-local function rejectStagedCounter()
-  redis.pcall("DEL", staging)
+local function cleanupStaging()
+  if redis.pcall("DEL", staging) == 1 then return "" end
   local ttl = redis.pcall("PTTL", staging)
   if ttl ~= -2 and not hasBoundedTtl(ttl) then
-    redis.pcall("EXPIRE", staging, fallbackSeconds)
+    -- Acknowledgment of SET PX or PEXPIRE does not prove expiry. Read back even if compensation fails.
+    redis.pcall("PEXPIRE", staging, window)
     ttl = redis.pcall("PTTL", staging)
-    if ttl ~= -2 and not hasBoundedTtl(ttl) then
-      error("Login counter staging cleanup failed")
-    end
   end
-  error("Could not publish login counter")
+  if ttl == -2 then return "" end
+  if hasBoundedTtl(ttl) then return "[login staging retained] " end
+  return "[login staging ttl unverified] "
 end
 
-local function publishCounter(key, expected, command, ...)
-  -- Redis runs the script without interleaving. Only this call can own a key created here.
-  assert(redis.call("EXISTS", staging) == 0, "Login counter staging key already exists")
-  if redis.pcall(command, staging, ...) ~= expected or redis.pcall("PEXPIRE", staging, window) ~= 1 then
-    rejectStagedCounter()
+local function writeCounter(key, ttl, value)
+  if ttl ~= -2 then
+    updateCounter(key, value)
+    return
   end
-  local ttl = redis.pcall("PTTL", staging)
-  if not hasBoundedTtl(ttl) or ttl == 0 or redis.pcall("RENAMENX", staging, key) ~= 1 then
-    rejectStagedCounter()
-  end
+
+  -- Creation and expiry are one write. Cleanup is safe to attempt only after NX succeeds.
+  assert(isSetOk(redis.call("SET", staging, value, "PX", window, "NX")), "Could not stage login counter")
+  local stagedTtl = redis.pcall("PTTL", staging)
+  local validTtl = hasBoundedTtl(stagedTtl) and stagedTtl > 0
+  local published = validTtl and redis.pcall("RENAMENX", staging, key)
+  if published == 1 then return end
+
+  local failure = validTtl and published or stagedTtl
+  local reason = type(failure) == "table" and failure.err or "Could not publish login counter"
+  error(cleanupStaging() .. reason)
 end
 
-local ip = tonumber(redis.call("GET", source) or "0")
+local ipCount = redis.call("GET", source)
+local ip = tonumber(ipCount or "0")
 assert(ip and ip >= 0 and ip % 1 == 0, "Invalid IP login counter")
 local ipTtl = redis.call("PTTL", source)
+assert((ipTtl == -2) == (not ipCount), "Inconsistent IP login counter")
 if ipTtl == -1 then requirePermission("PEXPIRE", source, window) end
 if ip >= ipLimit then
   return retryAfter(repairLegacyTtl(source, ipTtl))
 end
 
-local attempts = tonumber(redis.call("HGET", account, "attempts") or "0")
-assert(attempts and attempts >= 0 and attempts % 1 == 0, "Invalid account login counter")
 local accountTtl = redis.call("PTTL", account)
-local epoch = redis.call("HGET", account, "epoch")
-local newIp, newAccount = ipTtl == -2, accountTtl == -2
-assert(newAccount or epoch, "Missing account login counter epoch")
+local state = readAccount(account)
+assert((accountTtl == -2) == (state.epoch == nil), "Inconsistent account login counter")
 if accountTtl == -1 then requirePermission("PEXPIRE", account, window) end
 
--- Check both write paths before incrementing either counter.
-requirePermission("INCR", newIp and staging or source)
-if attempts < accountLimit then
-  if newAccount then
-    requirePermission("HSET", staging, "epoch", ARGV[4], "attempts", 1)
-    requirePermission("RENAMENX", staging, account)
-  else
-    requirePermission("HINCRBY", account, "attempts", 1)
+local ipValue, accountValue = tostring(ip + 1), nil
+preflightCounter(source, ipTtl, ipValue)
+if state.attempts < accountLimit then
+  for _, id in ipairs(state.reservations) do
+    assert(id ~= reservation, "Duplicate login reservation ID")
   end
+  state.epoch = state.epoch or reservation
+  state.attempts = state.attempts + 1
+  state.reservations[#state.reservations + 1] = reservation
+  accountValue = encodeAccount(state)
+  preflightCounter(account, accountTtl, accountValue)
 end
-if newIp or newAccount then
+if ipTtl == -2 or (accountValue ~= nil and accountTtl == -2) then
   assert(redis.call("EXISTS", staging) == 0, "Login counter staging key already exists")
-  requirePermission("PEXPIRE", staging, window)
   requirePermission("DEL", staging)
-  requirePermission("EXPIRE", staging, fallbackSeconds)
 end
-if newIp then requirePermission("RENAMENX", staging, source) end
 
 repairLegacyTtl(source, ipTtl)
 accountTtl = repairLegacyTtl(account, accountTtl)
-if newIp then
-  publishCounter(source, 1, "INCR")
-else
-  redis.call("INCR", source)
-end
-if attempts >= accountLimit then return retryAfter(accountTtl) end
-if newAccount then
-  epoch = ARGV[4]
-  publishCounter(account, 2, "HSET", "epoch", epoch, "attempts", 1)
-else
-  redis.call("HINCRBY", account, "attempts", 1)
-end
-return {0, epoch}
+writeCounter(source, ipTtl, ipValue)
+if not accountValue then return retryAfter(accountTtl) end
+writeCounter(account, accountTtl, accountValue)
+return {0, state.epoch}
 `;
 
 export const releaseLoginAttempt = `
-if redis.call("HGET", KEYS[1], "epoch") == ARGV[1]
-   and tonumber(redis.call("HGET", KEYS[1], "attempts") or "0") > 0 then
-  return redis.call("HINCRBY", KEYS[1], "attempts", -1)
+${accountCounter}
+local key = KEYS[1]
+local state = readAccount(key)
+if state.epoch ~= ARGV[1] then return 0 end
+for index, id in ipairs(state.reservations) do
+  if id == ARGV[2] then
+    assert(redis.call("PTTL", key) >= 0, "Invalid login counter TTL")
+    table.remove(state.reservations, index)
+    state.attempts = state.attempts - 1
+    local value = encodeAccount(state)
+    requirePermission("SET", key, value, "XX", "KEEPTTL")
+    updateCounter(key, value)
+    return state.attempts
+  end
 end
 return 0
 `;
@@ -121,6 +187,7 @@ return 0
 interface LoginAttempt {
   accountKey: string;
   epoch: string;
+  reservationId: string;
 }
 
 export function requireLoginRateLimitKey() {
@@ -141,35 +208,57 @@ export class LoginRateLimiter {
   @Inject()
   redis!: LoginRedisProvider;
 
+  @Logger()
+  logger?: Pick<ILogger, 'warn'>;
+
   async reserve(email: string, ip: string): Promise<LoginAttempt> {
-    const accountKey = makeKey('account', email);
-    const ipKey = makeKey('ip', ip);
-    const epochId = randomUUID();
-    const result = await this.run(reserveLoginAttempt, [accountKey, ipKey, 'akh:{login}:v1:staging:' + epochId], [
-      String(appEnv.loginAccountLimit), String(appEnv.loginIpLimit), String(appEnv.loginWindowSeconds * 1000), epochId,
+    let accountKey: string;
+    let ipKey: string;
+    try {
+      accountKey = makeKey('account', email);
+      ipKey = makeKey('ip', ip);
+    } catch {
+      throw this.unavailable('reserve', 'configuration');
+    }
+    const reservationId = randomUUID();
+    const result = await this.run('reserve', reserveLoginAttempt, [accountKey, ipKey, 'akh:{login}:v1:staging:' + reservationId], [
+      String(appEnv.loginAccountLimit), String(appEnv.loginIpLimit), String(appEnv.loginWindowSeconds * 1000), reservationId,
     ]);
-    if (!Array.isArray(result) || !Number.isInteger(result[0]) || result[0] < 0) {
-      throw new ApiError('RATE_LIMITER_UNAVAILABLE');
+    if (!Array.isArray(result) || !Number.isSafeInteger(result[0]) || result[0] < 0) {
+      throw this.unavailable('reserve', 'invalid_reply');
     }
     const [retryAfter, epoch] = result;
     if (retryAfter > 0) {
+      if (result.length !== 1) throw this.unavailable('reserve', 'invalid_reply');
       throw new ApiError('RATE_LIMITED', [], retryAfter);
     }
-    if (typeof epoch !== 'string' || !epoch) {
-      throw new ApiError('RATE_LIMITER_UNAVAILABLE');
+    if (result.length !== 2 || typeof epoch !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(epoch)) {
+      throw this.unavailable('reserve', 'invalid_reply');
     }
-    return { accountKey, epoch };
+    return { accountKey, epoch, reservationId };
   }
 
   async release(attempt: LoginAttempt): Promise<void> {
-    await this.run(releaseLoginAttempt, [attempt.accountKey], [attempt.epoch]);
+    const result = await this.run('release', releaseLoginAttempt, [attempt.accountKey], [attempt.epoch, attempt.reservationId]);
+    if (typeof result !== 'number' || !Number.isSafeInteger(result) || result < 0) {
+      throw this.unavailable('release', 'invalid_reply');
+    }
   }
 
-  private async run(script: string, keys: string[], args: string[]): Promise<unknown> {
+  private async run(operation: 'reserve' | 'release', script: string, keys: string[], args: string[]): Promise<unknown> {
     try {
       return await this.redis.eval(script, keys, args);
-    } catch {
-      throw new ApiError('RATE_LIMITER_UNAVAILABLE');
+    } catch (error) {
+      const failure = error instanceof LoginRedisError ? error : undefined;
+      throw this.unavailable(operation, failure?.category ?? 'unavailable', failure?.stagingRetained);
     }
+  }
+
+  private unavailable(
+    operation: 'reserve' | 'release', category: LoginRedisError['category'] | 'invalid_reply' | 'configuration',
+    stagingRetained = false,
+  ): ApiError {
+    this.logger?.warn('Login rate limiter failed %j', { operation, category, stagingRetained });
+    return new ApiError('RATE_LIMITER_UNAVAILABLE');
   }
 }

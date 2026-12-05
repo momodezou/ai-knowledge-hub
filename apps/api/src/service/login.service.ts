@@ -1,4 +1,5 @@
-import { Inject, Provide } from '@midwayjs/core';
+import { Inject, Logger, Provide } from '@midwayjs/core';
+import type { ILogger } from '@midwayjs/logger';
 import { ApiError } from '../errors/api-error.js';
 import { PrismaProvider } from '../infrastructure/database/prisma.provider.js';
 import type { RegistrationInput } from '../utils/auth-validation.js';
@@ -20,17 +21,27 @@ export class LoginService {
   @Inject()
   sessionService!: SessionService;
 
+  @Logger()
+  logger?: Pick<ILogger, 'warn'>;
+
   async login({ email, password }: RegistrationInput, clientIp: string, previousToken?: string) {
     const attempt = await this.limiter.reserve(email, clientIp);
     let user;
     let verified;
+    let operation: 'account_lookup' | 'password_verification' = 'account_lookup';
     try {
       user = await this.prismaProvider.client.user.findUnique({
         where: { email }, select: { id: true, status: true, passwordHash: true },
       });
+      operation = 'password_verification';
       verified = await this.verify(password, user?.passwordHash ?? dummyHash);
     } catch (error) {
-      await this.limiter.release(attempt);
+      this.logger?.warn('Login operation failed %j', { operation, category: 'primary_failure' });
+      try {
+        await this.limiter.release(attempt);
+      } catch {
+        // The limiter logs the release failure with its own operation and category.
+      }
       throw error;
     }
     if (!user || !verified || user.status !== 'active') {

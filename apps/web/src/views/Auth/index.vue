@@ -94,7 +94,6 @@ async function submit() {
   if (errors.email || errors.password || errors.confirmation) return
 
   submitting.value = true
-  const returnPath = destination.value
   const returnQuery = nextQuery.value
   try {
     if (isRegistration.value) {
@@ -102,7 +101,6 @@ async function submit() {
       await router.replace({ name: 'login', query: returnQuery })
     } else {
       await auth.login(email.value.trim(), normalized)
-      await router.replace(returnPath)
     }
   } catch (error) {
     showError(error)

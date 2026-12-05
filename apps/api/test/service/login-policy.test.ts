@@ -6,7 +6,7 @@ import { appEnv } from '../../src/config/env.js';
 import { trustedClientIp } from '../../src/controller/auth.controller.js';
 import { ApiError } from '../../src/errors/api-error.js';
 import { PrismaProvider } from '../../src/infrastructure/database/prisma.provider.js';
-import { LoginRedisProvider } from '../../src/infrastructure/redis/login-redis.provider.js';
+import { LoginRedisError, LoginRedisProvider } from '../../src/infrastructure/redis/login-redis.provider.js';
 import { LoginRateLimiter, releaseLoginAttempt, reserveLoginAttempt } from '../../src/service/login-rate-limiter.js';
 import { LoginService } from '../../src/service/login.service.js';
 import { verifyPassword } from '../../src/utils/password-hash.js';
@@ -19,14 +19,17 @@ const ip = '192.0.2.100';
 function sharedRedisFixture() {
   const counts = new Map<string, number>();
   const epochs = new Map<string, string>();
+  const reservations = new Map<string, Set<string>>();
   const reserveCalls: string[][] = [];
   const makeProvider = () => {
     const provider = new LoginRedisProvider();
     provider.eval = async (script, keys, args) => {
       if (script === releaseLoginAttempt) {
         const [account] = keys;
-        if (epochs.get(account) === args[0]) counts.set(account, Math.max(0, (counts.get(account) ?? 0) - 1));
-        return 0;
+        if (epochs.get(account) !== args[0] || !reservations.get(account)?.delete(args[1])) return 0;
+        const attempts = (counts.get(account) ?? 0) - 1;
+        counts.set(account, attempts);
+        return attempts;
       }
       assert.equal(script, reserveLoginAttempt);
       assert.equal(keys.length, 3);
@@ -40,7 +43,11 @@ function sharedRedisFixture() {
       const attempts = counts.get(account) ?? 0;
       if (attempts >= Number(accountLimit)) return [Number(ttl) / 1000];
       counts.set(account, attempts + 1);
-      if (!epochs.has(account)) epochs.set(account, epoch);
+      if (!epochs.has(account)) {
+        epochs.set(account, epoch);
+        reservations.set(account, new Set());
+      }
+      reservations.get(account)?.add(epoch);
       return [0, epochs.get(account)];
     };
     const limiter = new LoginRateLimiter();
@@ -90,6 +97,32 @@ describe('Login Redis policy (offline shared Redis double)', () => {
     assert.notEqual(fresh.epoch, old.epoch);
     await limiter.release(old);
     assert.equal(shared.counts.get(old.accountKey), 1);
+    const another = await limiter.reserve(email, ip);
+    await limiter.release(fresh);
+    await limiter.release(fresh);
+    assert.equal(shared.counts.get(another.accountKey), 1);
+  });
+
+  it('logs allowlisted failure categories and operations while retaining the 503 contract', async () => {
+    const limiter = new LoginRateLimiter();
+    const redis = new LoginRedisProvider();
+    const records: unknown[] = [];
+    limiter.logger = { warn: (_format, fields) => { records.push(fields); } };
+    limiter.redis = redis;
+    for (const category of ['permission_denied', 'lua_error', 'timeout', 'staging_ttl_unverified'] as const) {
+      redis.eval = async () => { throw new LoginRedisError(category, category === 'permission_denied'); };
+      await assert.rejects(limiter.reserve(email, ip), { code: 'RATE_LIMITER_UNAVAILABLE' });
+    }
+    redis.eval = async () => '0';
+    await assert.rejects(limiter.release({ accountKey: 'private-key', epoch: 'private-epoch', reservationId: 'private-id' }),
+      { code: 'RATE_LIMITER_UNAVAILABLE' });
+    assert.deepEqual(records, [
+      { operation: 'reserve', category: 'permission_denied', stagingRetained: true },
+      { operation: 'reserve', category: 'lua_error', stagingRetained: false },
+      { operation: 'reserve', category: 'timeout', stagingRetained: false },
+      { operation: 'reserve', category: 'staging_ttl_unverified', stagingRetained: false },
+      { operation: 'release', category: 'invalid_reply', stagingRetained: false },
+    ]);
   });
 
   it('fails closed for a failed Redis command or malformed reply', async () => {
@@ -146,9 +179,38 @@ describe('Nonexistent login account verification', () => {
     service.prismaProvider = new PrismaProvider();
     Object.defineProperty(service.prismaProvider, 'client', { value: { user: { findUnique: async () => null } } });
     service.limiter = new LoginRateLimiter();
-    service.limiter.reserve = async () => ({ accountKey: 'fixture', epoch: 'fixture' });
+    service.limiter.reserve = async () => ({ accountKey: 'fixture', epoch: 'fixture', reservationId: 'fixture-id' });
     service.limiter.release = async () => assert.fail('credential failure should retain the reservation');
     await assert.rejects(service.login({ email, password: 'fixture' }, ip), { code: 'INVALID_CREDENTIALS' });
     assert.equal(calls, 1);
+  });
+
+  it('reports the primary verification failure and never replaces it with a release error', async () => {
+    const primary = new Error('private verification issue');
+    const records: unknown[] = [];
+    const logger: NonNullable<LoginService['logger']> = { warn: (_format, fields) => { records.push(fields); } };
+    class FailingLoginService extends LoginService {
+      protected override async verify(): Promise<boolean> { throw primary; }
+    }
+    const service = new FailingLoginService();
+    service.logger = logger;
+    service.prismaProvider = new PrismaProvider();
+    Object.defineProperty(service.prismaProvider, 'client', { value: { user: { findUnique: async () => null } } });
+    service.limiter = new LoginRateLimiter();
+    service.limiter.logger = logger;
+    service.limiter.redis = new LoginRedisProvider();
+    let releaseCalls = 0;
+    service.limiter.redis.eval = async (script) => {
+      if (script === reserveLoginAttempt) return [0, 'epoch'];
+      releaseCalls += 1;
+      throw new LoginRedisError('timeout', false);
+    };
+
+    await assert.rejects(service.login({ email, password: 'fixture' }, ip), error => error === primary);
+    assert.equal(releaseCalls, 1);
+    assert.deepEqual(records, [
+      { operation: 'password_verification', category: 'primary_failure' },
+      { operation: 'release', category: 'timeout', stagingRetained: false },
+    ]);
   });
 });

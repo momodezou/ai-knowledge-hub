@@ -39,6 +39,7 @@ Task 5.2 使用可复用的 `AuthenticationMiddleware` 保护路由，例如 `@G
 - `SESSION_TTL_SECONDS` 默认 604800 秒。登录事务锁定并重新检查账号状态与已验证的密码摘要，同一事务轮换会话。所有账号停用操作调用 `SessionService.disableAccount`，使用与登录一致的用户行锁，在同一事务停用账号并撤销所有尚未撤销的会话。撤销范围与各 API 副本的过期判断时钟无关。对曾直接修改状态的已停用账号，恢复前先调用同一服务撤销遗留会话。账号重新启用时不清除 Session 的撤销时间。安全读请求不更新会话。
 - Logout 只接受空请求体，同源校验后对请求体执行 8 KiB 上限和 5 秒读取期限。分块请求按实际字节数限额，超过限额即停止读取并关闭连接。非空或未及时结束的请求在退出处理之前被拒绝。
 - Readiness 合并并发请求，并行检查 PostgreSQL 和登录 Redis。PostgreSQL 探针使用同一 pooled URL 的独立短连接，在只读事务内通过 `SET LOCAL statement_timeout` 限制查询为 1.5 秒，探针总截止时间为 4 秒，结束时销毁并等待本地 socket 关闭。Redis `PING` 复用登录连接，首次连接和探针命令的截止时间分别为 2.5 秒与 1.5 秒，失败时断开并丢弃连接。任一探针失败返回 `503`，并发探测结束后清除缓存。Liveness 只检查进程。 [登录限流决策](../logs/decisions/0008-auth-hardening.md)
+- 登录预占用一次 Redis Lua 执行，先计入 IP，再预占账号。新计数通过 `SET NX PX`、`PTTL` 和 `RENAMENX` 发布。已有计数通过 `SET XX KEEPTTL` 更新，防止已过期键被重新创建。临时键删除失败且剩余 TTL 无法证明有界时，尝试 `PEXPIRE` 并再次读取 `PTTL`。最终仍无法验证时记录 `staging_ttl_unverified`，请求失败。账号字符串同存 epoch、次数和预占标识，以一次更新消费释放标识。旧账号 Hash 在下一次允许预占时按原键名迁移，保留计数、epoch 和已有 TTL。 [Lua 兼容性决策](../logs/decisions/0009-upstash-lua-counter-compatibility.md)
 
 ## 数据库访问
 

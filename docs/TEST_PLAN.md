@@ -45,7 +45,7 @@
 ## Task 5.2R 认证补强
 
 - 离线覆盖 PostgreSQL 和 Redis 双依赖组合、Redis 单连接、脱敏失败与关停，以及生产启动对 Redis 和两个独立密钥的校验。用户行锁与事务替身模拟登录和禁用的两种顺序，确认重启用账号后原会话仍然无效。HTTP 回归覆盖 Logout 空体、非空体、超大分块与慢请求，以及拒绝后有效会话和 Cookie 未被撤销。
-- `test:redis` 是独立的真实 Redis 验收入径，覆盖 TLS、PING、同账号与同 IP 并发、成功释放、失败保留、旧 epoch、固定窗口 TTL、按精确归属清理与关闭连接。执行需要仓库内已审核的开发目标、进程级 `REDIS_URL`、独立执行授权和 `--development`。目前运行离线配置与生命周期替身测试。 [执行约定](DEPLOYMENT.md#开发-redis-真库验收)
+- `test:redis` 是独立的真实 Redis 验收入径，覆盖 TLS、PING、同账号与同 IP 并发、成功释放、失败保留、旧 epoch、固定窗口 TTL、按精确归属清理与关闭连接。执行需要仓库内已审核的开发目标、进程级 `REDIS_URL`、独立执行授权和 `--development`。开发实例的执行结果见 R3 记录。 [执行约定](DEPLOYMENT.md#开发-redis-真库验收)
 - `test:db:auth` 是 PostgreSQL + HTTP 集成。它通过真实 HTTP 验证登录和会话，但 Redis 使用替身。该命令与 `test:redis` 都不会由普通 `pnpm test` 调用。
 
 Task 5.2R-Fix 增加 pg 本地协议替身测试，验证挂起查询后的连接关闭、下轮恢复和两项探针超时后返回 `503`。另覆盖 Redis 重连与并发去重、双时钟 Session 和事务回滚、Logout 持续分块与客户端断开，以及 Redis 预登记、权限失败、部分写入、连接中断和精确清理报告。真实 PostgreSQL 的服务端截止时间与真实 Redis 的 ACL、Lua 执行仍需独立验收。
@@ -60,6 +60,54 @@ Task 5.2R-Fix 增加 pg 本地协议替身测试，验证挂起查询后的连�
 - Vitest 与 Vue Test Utils 使用 Axios 替身覆盖注册、登录、会话恢复和退出。并发启动检查共享一次 `GET /auth/me`。跨会话的迟到 `401` 保留新登录状态。受保护写入使用内存中的 CSRF Token，登录和注册不附加该请求头，退出请求体为空。
 - 路由和页面用例覆盖受保护入口、已登录访客页跳转、站内返回地址、离线恢复提示、重复提交防护、`429 Retry-After` 和 `503` 提示。注册测试验证邮箱规则和 NFC 规范化后的码点边界，保留密码空格，确认密码仅参与本地校验。
 - 运行 Web TypeScript、Vitest、生产构建和根工作区 API 回归。真实 Cookie 与基础设施集成仍按后端验收流程独立核验。
+
+## Task 5.4A 多标签页认证状态同步
+
+- 用两个独立 Pinia Store 验证登录和退出成功后仅发送 `SESSION_CHANGED` 或 `SESSION_ENDED`。接收方用 `GET /api/v1/auth/me` 获取用户和 CSRF Token，退出通知立即清除两者。覆盖会话轮换、失败操作和注册不广播、未知消息忽略、单 Store 单通道及销毁时关闭通道。
+- 用可控的请求完成顺序覆盖启动检查与重复变更通知交叠、重复退出通知、迟到的成功响应和 `401`。后发生的会话变更优先，网断时显示可重试的不可用状态。通道不存在或构造失败时验证本地认证流程。
+- 路由集成测试在 jsdom 中通过 Node.js 原生 `BroadcastChannel` 与 Axios 替身验证接收方回到原工作区、展示更新后的用户、受保护写入带新 Token，以及退出后回到登录页。运行 Web Vitest、TypeScript 和生产构建。
+
+## Task 5.4B 认证表单重复提交防护
+
+- Vitest 和 Vue Test Utils 使用挂起的 Axios 请求覆盖鼠标连点及直接触发表单 `submit`。登录和注册在请求完成前各只发送一次 API 请求，提交按钮禁用，表单标记为忙碌。
+- 验证登录成功后结束提交状态并返回工作区，`401` 或 `503` 失败后显示错误、恢复按钮并允许重新提交。注册返回 `409` 后显示邮箱错误并允许重试，成功后跳转到登录页。
+- 使用 Fake Timers 验证 `429 Retry-After` 倒计时。截止前重复点击和提交均不会增加请求次数。倒计时结束时按钮恢复可用，用户再次提交后才发起下一次登录请求。
+
+## Task 5.4D-R2 Upstash Lua 兼容性
+
+- Fengari 执行生产脚本，覆盖 ACL 检查允许、拒绝、缺失和返回类型异常。故障注入覆盖新计数 `SET NX PX`、遗留 TTL 修复、`PTTL`、`RENAMENX`、`DEL` 和既有计数 `SET XX KEEPTTL`。核对临时键创建时带 TTL、清理失败后仍会过期、IP 已扣时保留计数以及失败关闭。
+- 回归检查账号与 IP 阈值、并发预占、固定 TTL、`Retry-After`、旧 Hash 转换、旧 epoch 和重复释放。HTTP 与服务替身覆盖 `503` 契约、脱敏分类和释放失败时保留主操作异常。
+- 真实开发实例需另行验证 `SET NX PX`、`SET XX KEEPTTL` 和 `RENAMENX` 的组合，以及并发、重复释放和精确归属清理。真库入口的归属登记兼容 ACL 函数缺失，本阶段只执行离线测试。 [执行约定](DEPLOYMENT.md#开发-redis-真库验收)
+
+### Task 5.4D-R2-FIX 复审整改
+
+- 模拟仅账号 `RENAMENX` 目标键被拒，确认脚本在写入 IP 前失败。内存移除账号权限预检并重复运行该断言，确认能够检出回归。
+- 驱动替身覆盖 Lua 脚本内命令和键权限拒绝、原生 `NOPERM` 及普通 Lua 错误。API 启动测试以合成数据通过 ioredis 内存流发送 `AUTH` 与 `EVAL`，验证精确和通配符 `DEBUG` 下敏感参数不可见，同时保留应用调试日志。
+- 故障验收包装脚本返回预期 `RENAMENX` 的命中状态和 `DEL` 尝试状态。离线验证提前 `SET` 失败时标志未命中，以及验收断言拒绝提前失败和遗漏 `DEL` 的情况。发布前演练关闭登录入口、排空旧版、切换和回滚的检查顺序。 [发布检查](DEPLOYMENT.md#登录限流格式切换与回滚)
+
+### Task 5.4D-R2-FIX2 临时键 TTL 补偿
+
+- 用 Fengari 注入 `SET NX PX` 确认成功但 `PTTL` 返回 `-1`，确认临时计数禁止发布。覆盖 `DEL` 成功，以及 `DEL` 被拒后 `PEXPIRE` 恢复有界 TTL 的 IP 和账号分支。核对账号发布失败时保留已经完成的 IP 计数。
+- 覆盖 `PEXPIRE` 被拒、确认成功但未设置 TTL、最终 `PTTL` 报错或超过窗口。只有复核证明有界才报告有界残留，无法证明时记录 `staging_ttl_unverified` 并保持脱敏 `503`。已证实有界的残留沿用原 TTL。
+- 回滚验收遍历账号键名 `akh:{login}:v1:account:*`，以值是否为 `v2:` 字符串格式判定，保留真实 Redis 检查作为独立验收。 [部署检查](DEPLOYMENT.md#登录限流格式切换与回滚)
+
+### Task 5.4D-R3-1 开发 Redis 离线安全预检
+
+- 目标守卫校验固定开发主机、TLS、显式端口、密码及唯一的 `--development` 参数。离线用例拒绝生产运行模式、其他主机或端口、非 TLS、缺少密码和环境变量覆盖。
+- 验收脚本将使用同一连接验证 TLS 证书、AUTH、PING、EVAL 和 Lua ACL 函数的可用性。主脚本执行生产 Lua，覆盖 `SET NX PX`、`RENAMENX` 发布后立即存在的 TTL、`SET XX KEEPTTL` 保留窗口、`PTTL`、`PEXPIRE`、IP 与账号并发、旧 epoch 和重复释放。
+- 故障脚本验证 IP 和账号发布失败、已有 IP 额度保留及临时键清理。TTL 补偿场景模拟 `PTTL=-1` 和 `DEL` 拒绝，在可用场景实际调用 `PEXPIRE`，在另一个场景模拟补偿与最终读回失败。两种场景均使用实际带 TTL 的测试键，并校验故障命中、生产分类和实际 TTL 是否变化。验收通过注入模拟权限拒绝和永久键读数，离线故障测试覆盖实际无 TTL 的键模型。
+- 离线测试覆盖 UUID 命名空间、归属冲突、登记 TTL、误报成功的 TTL 修复、部分写入、断连、清理失败与关闭验证。两项真库入口均在 `finally` 中核对本轮精确键是否清零。任何残留或无法核实均令验收失败。 [执行约定](DEPLOYMENT.md#开发-redis-真库验收)
+
+### Task 5.4D-R3 开发 Redis 验收与认证收尾
+
+| 范围 | 实际执行结果 |
+| --- | --- |
+| `test:redis --development` | 真实开发 Redis 校验证书、AUTH、PING、EVAL，Lua ACL 函数返回 `nil`。生产 Lua 通过账号和 IP 限流及并发、固定窗口 TTL、预占释放、旧 epoch 和重复释放检查 |
+| `test:redis:faults --development` | 在真实开发 Redis 上运行 Lua，注入发布失败、清理命令拒绝和 TTL 读数异常。验证已完成的 IP 预占、实际 TTL、真实 `PEXPIRE` 补偿和模拟补偿失败分支 |
+| 测试清理 | 两项入口各自验证精确测试键残留为 0，随后验证连接释放 |
+| 根目录 `pnpm test` 与 `pnpm build` | API Mocha 240 项和 Web Vitest 43 项通过。API、Worker 入口与 Web 生产构建检查通过 |
+
+权限拒绝和异常 TTL 读数由验收脚本注入，故障用例保留临时键的实际过期时间。生产代理、发布切换和 Neon 联合验收各自沿用独立验收范围。 [开发日志](../logs/daily/2026-12-05.md#task-54d-r3-redis-集成验收与认证收尾)
 
 ## 验收标准
 

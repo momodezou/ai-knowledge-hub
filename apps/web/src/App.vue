@@ -9,18 +9,13 @@ const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 
-watch(() => auth.status, (status) => {
+watch([() => auth.status, () => route.fullPath], ([status]) => {
   if (status === 'anonymous' && route.meta.requiresAuth) {
     void router.replace({ name: 'login', query: { redirect: route.fullPath } })
+  } else if (status === 'authenticated' && route.meta.guestOnly) {
+    void router.replace(returnToApp(router, route.query.redirect))
   }
-})
-
-async function retry() {
-  await auth.retrySession()
-  if (auth.status === 'authenticated' && route.meta.guestOnly) {
-    await router.replace(returnToApp(router, route.query.redirect))
-  }
-}
+}, { immediate: true })
 </script>
 
 <template>
@@ -29,7 +24,7 @@ async function retry() {
       <template v-if="auth.status === 'unavailable'">
         <h1>认证服务暂不可用</h1>
         <p>暂时无法确认登录状态，请稍后重试。</p>
-        <el-button type="primary" @click="retry">重试</el-button>
+        <el-button type="primary" @click="auth.retrySession()">重试</el-button>
       </template>
       <p v-else role="status">正在检查登录状态…</p>
     </section>

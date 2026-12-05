@@ -1,17 +1,34 @@
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef } from 'vue'
 import { HttpError } from '@/api/http'
 import * as authApi from '@/api/modules/auth'
 import type { PublicUser, SessionData } from '@/api/modules/auth'
 
 type AuthStatus = 'unknown' | 'checking' | 'authenticated' | 'anonymous' | 'unavailable'
+const SESSION_CHANGED = 'SESSION_CHANGED'
+const SESSION_ENDED = 'SESSION_ENDED'
+
+function openSessionChannel(): BroadcastChannel | undefined {
+  if (typeof window === 'undefined' || typeof window.BroadcastChannel !== 'function') return
+
+  try {
+    return new window.BroadcastChannel('ai-knowledge-hub:auth')
+  } catch {
+    // Authentication remains available when the browser denies channel creation.
+    return undefined
+  }
+}
 
 export const useAuthStore = defineStore('auth', () => {
   const status = ref<AuthStatus>('unknown')
   const user = shallowRef<PublicUser | null>(null)
   const csrfToken = ref<string | null>(null)
+  let channel = openSessionChannel()
   let revision = 0
-  let initializing: Promise<void> | undefined
+  let sessionCheck: Promise<void> | undefined
+  // A read can refresh the session without reordering local writes and remote notifications.
+  let changeSequence = 0
+  let latestChange = 0
   let registeredEmail: string | undefined
 
   function setSession(session: SessionData) {
@@ -34,17 +51,16 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function expire(sentRevision: number) {
-    // A stale 401 from an earlier request must not clear a newer login.
-    if (sentRevision === revision) clearAuth()
+    // A session check owns the authentication decision while it is pending.
+    if (sentRevision === revision && status.value !== 'checking') clearAuth()
   }
 
-  function initialize(): Promise<void> {
-    if (initializing) return initializing
-    if (status.value !== 'unknown') return Promise.resolve()
-
-    const sentRevision = revision
+  function checkSession(): Promise<void> {
+    const sentRevision = ++revision
+    user.value = null
+    csrfToken.value = null
     status.value = 'checking'
-    initializing = authApi.getCurrentUser().then(({ data }) => {
+    const pending = authApi.getCurrentUser().then(({ data }) => {
       if (revision === sentRevision) setSession(data)
     }).catch((error: unknown) => {
       if (revision !== sentRevision) return
@@ -54,19 +70,33 @@ export const useAuthStore = defineStore('auth', () => {
         status.value = 'unavailable'
       }
     }).finally(() => {
-      initializing = undefined
+      if (sessionCheck === pending) sessionCheck = undefined
     })
-    return initializing
+    sessionCheck = pending
+    return pending
+  }
+
+  function initialize(): Promise<void> {
+    if (status.value === 'checking' && sessionCheck) return sessionCheck
+    return status.value === 'unknown' ? checkSession() : Promise.resolve()
   }
 
   function retrySession(): Promise<void> {
-    if (status.value === 'unavailable') status.value = 'unknown'
-    return initialize()
+    return status.value === 'unavailable' ? checkSession() : initialize()
+  }
+
+  function acceptChange(change: number): boolean {
+    if (change <= latestChange) return false
+    latestChange = change
+    return true
   }
 
   async function login(email: string, password: string): Promise<void> {
+    const change = ++changeSequence
     const { data } = await authApi.login(email, password)
-    setSession(data)
+    if (acceptChange(change)) setSession(data)
+    else void checkSession()
+    channel?.postMessage(SESSION_CHANGED)
   }
 
   async function register(email: string, password: string): Promise<PublicUser> {
@@ -82,10 +112,30 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function logout(): Promise<void> {
-    const sentRevision = revision
+    const change = ++changeSequence
     await authApi.logout()
-    if (revision === sentRevision) clearAuth()
+    if (acceptChange(change)) clearAuth()
+    else void checkSession()
+    channel?.postMessage(SESSION_ENDED)
   }
+
+  if (channel) {
+    channel.onmessage = ({ data }: MessageEvent<unknown>) => {
+      if (data === SESSION_CHANGED) {
+        latestChange = ++changeSequence
+        // Each notification may represent a rotation after the previous GET started.
+        void checkSession()
+      } else if (data === SESSION_ENDED) {
+        latestChange = ++changeSequence
+        clearAuth()
+      }
+    }
+  }
+  onScopeDispose(() => {
+    channel?.close()
+    channel = undefined
+    revision += 1
+  })
 
   // Expose the same pending promise to callers without Pinia wrapping each invocation.
   return {

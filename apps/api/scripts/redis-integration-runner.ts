@@ -1,3 +1,4 @@
+import type { EventEmitter } from 'node:events';
 import { TLSSocket } from 'node:tls';
 import type { Redis } from 'ioredis';
 import { CheckError, check } from './development-db.js';
@@ -14,8 +15,11 @@ export async function runDevelopmentRedisIntegration(verify: (client: Redis) => 
     try {
       await client.connect();
       check(client.stream instanceof TLSSocket && client.stream.authorized, 'Redis TLS certificate verification failed');
+      const { username, password } = client.options;
+      check(password && (await (username ? client.auth(username, password) : client.auth(password))) === 'OK',
+        'Redis AUTH verification failed');
       check(await client.ping() === 'PONG', 'Redis PING failed');
-      console.log('Development Redis TLS and PING verified.');
+      console.log('Development Redis TLS, AUTH and PING verified.');
       await verify(client);
     } finally {
       try {
@@ -26,8 +30,12 @@ export async function runDevelopmentRedisIntegration(verify: (client: Redis) => 
         console.error('Redis QUIT failed (details withheld).');
         process.exitCode = 1;
       } finally {
-        client.disconnect();
-        console.log('Redis client disconnected.');
+        if (await closeRedisConnection(client)) {
+          console.log('Redis client disconnected.');
+        } else {
+          console.error('Redis connection release could not be verified.');
+          process.exitCode = 1;
+        }
       }
     }
   } catch (error) {
@@ -35,4 +43,32 @@ export async function runDevelopmentRedisIntegration(verify: (client: Redis) => 
       ? error.message : 'Redis integration failed (details withheld).');
     process.exitCode = 1;
   }
+}
+
+export function closeRedisConnection(
+  client: Pick<Redis, 'disconnect' | 'status'> & Pick<EventEmitter, 'once' | 'off'> & { stream?: Redis['stream'] },
+): Promise<boolean> {
+  const stream = client.stream;
+  return new Promise(resolve => {
+    const verifyClosed = () => {
+      if (client.status === 'end' && (!stream || stream.closed)) finish(true);
+    };
+    const finish = (closed: boolean) => {
+      clearTimeout(deadline);
+      client.off('end', verifyClosed);
+      stream?.off('close', verifyClosed);
+      resolve(closed);
+    };
+    const deadline = setTimeout(() => finish(false), 1_500);
+    client.once('end', verifyClosed);
+    stream?.once('close', verifyClosed);
+    try {
+      client.disconnect();
+    } catch {
+      finish(false);
+    } finally {
+      stream?.destroy();
+      verifyClosed();
+    }
+  });
 }

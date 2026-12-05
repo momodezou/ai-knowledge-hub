@@ -2,29 +2,37 @@ import { check } from './development-db.js';
 
 const ownershipTtlMs = 1_800_000;
 const failureTtlSeconds = 900;
+const fixtureOwnerPattern = /^akh:\{redis-(?:test|fault)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}:owned$/;
 
 export const registerRun = `
 local owner = KEYS[#KEYS]
-local function allowed(...)
-  return redis.acl_check_cmd(...)
-end
-if not allowed("GET", owner) or not allowed("SET", owner, ARGV[1], "PX", ARGV[2], "NX")
-  or not allowed("EXISTS", owner) or not allowed("DEL", owner) then
-  return redis.error_reply("Fixture ownership command unavailable")
-end
-for i = 1, #KEYS - 1 do
-  local key = KEYS[i]
-  if not (allowed("EXISTS", key) and allowed("DEL", key) and allowed("GET", key)
-    and allowed("INCR", key) and allowed("PEXPIRE", key, 1) and allowed("EXPIRE", key, 1)
-    and allowed("PTTL", key) and allowed("HGET", key, "epoch")
-    and allowed("HSET", key, "epoch", ARGV[1]) and allowed("HINCRBY", key, "attempts", 1)) then
-    return redis.error_reply("Fixture counter command unavailable")
+local allowed = redis.acl_check_cmd
+if allowed ~= nil then
+  if type(allowed) ~= "function" or allowed("GET", owner) ~= true
+    or allowed("SET", owner, ARGV[1], "PX", ARGV[2], "NX") ~= true
+    or allowed("PTTL", owner) ~= true
+    or allowed("EXISTS", unpack(KEYS)) ~= true or allowed("DEL", unpack(KEYS)) ~= true then
+    return redis.error_reply("Fixture ownership command unavailable")
+  end
+  for i = 1, #KEYS - 1 do
+    local key = KEYS[i]
+    if allowed("PTTL", key) ~= true or allowed("EXPIRE", key, 1) ~= true then
+      return redis.error_reply("Fixture cleanup command unavailable")
+    end
   end
 end
 if redis.call("EXISTS", unpack(KEYS)) ~= 0 then
   return redis.error_reply("Fixture key already exists")
 end
-return redis.call("SET", owner, ARGV[1], "PX", ARGV[2], "NX")
+local registered = redis.call("SET", owner, ARGV[1], "PX", ARGV[2], "NX")
+if type(registered) ~= "table" or registered.ok ~= "OK" then
+  return redis.error_reply("Fixture registration rejected")
+end
+local ttl = redis.call("PTTL", owner)
+if type(ttl) ~= "number" or ttl <= 0 or ttl > tonumber(ARGV[2]) then
+  return redis.error_reply("Fixture ownership expiry could not be verified")
+end
+return registered
 `;
 
 export function guardFixtureWrite(script: string): string {
@@ -36,17 +44,23 @@ local function execute()
 ${script}
 end
 local ok, result = pcall(execute)
-if not ok then
-  for i = 1, #KEYS - 1 do
-    local key = KEYS[i]
-    if redis.call("PTTL", key) == -1 then
-      if redis.pcall("EXPIRE", key, ${failureTtlSeconds}) ~= 1 then
-        redis.call("DEL", key)
-      end
+local validExpiry = true
+for i = 1, #KEYS - 1 do
+  local key = KEYS[i]
+  local ttl = redis.pcall("PTTL", key)
+  if ttl == -1 then
+    validExpiry = false
+    redis.pcall("EXPIRE", key, ${failureTtlSeconds})
+    ttl = redis.pcall("PTTL", key)
+    if ttl ~= -2 and (type(ttl) ~= "number" or ttl < 0 or ttl > ${failureTtlSeconds} * 1000) then
+      redis.pcall("DEL", key)
     end
+  elseif ttl ~= -2 and (type(ttl) ~= "number" or ttl < 0 or ttl > ${failureTtlSeconds} * 1000) then
+    validExpiry = false
   end
-  return redis.error_reply("Fixture mutation failed")
 end
+if not validExpiry then return redis.error_reply("Fixture counter expiry failed verification") end
+if not ok then return redis.error_reply("Fixture mutation failed") end
 return result
 `;
 }
@@ -78,8 +92,9 @@ export async function withRedisFixture<T>(
 ): Promise<T> {
   const registered = new Set(keys);
   const prefix = owner.slice(0, owner.lastIndexOf(':') + 1);
-  check(prefix && keys.length > 0 && registered.size === keys.length &&
-    !registered.has(owner) && keys.every(key => key.startsWith(prefix)), 'Invalid fixture key list');
+  check(fixtureOwnerPattern.test(owner) && keys.length > 0 && registered.size === keys.length &&
+    !registered.has(owner) && keys.every(key => key.startsWith(prefix) && key.length > prefix.length),
+  'Invalid fixture key list');
   const allKeys = [...keys, owner];
   // This immutable value records the exact candidates before the first counter mutation.
   const manifest = JSON.stringify({ token, keys });

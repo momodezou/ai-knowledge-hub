@@ -55,7 +55,7 @@ describe('Authentication HTTP and Session persistence', () => {
     mockClassProperty(LoginRateLimiter, 'reserve', async (email: string, ip: string) => {
       assert.equal(email, email.toLowerCase().trim());
       sourceIps.push(ip);
-      return { accountKey: 'fixture', epoch: 'fixture' };
+      return { accountKey: 'fixture', epoch: 'fixture', reservationId: 'fixture-id' };
     });
     mockClassProperty(LoginRateLimiter, 'release', async () => {});
 
