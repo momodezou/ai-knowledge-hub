@@ -350,7 +350,7 @@ describe('Authentication routes and forms', () => {
     const otherUser = { ...user, id: 'other-user', email: 'other@example.invalid' }
     const date = '2026-12-05T08:00:00.000Z'
     const library = (name: string) => ({
-      data: { items: [{ id: name, name, description: null, archivedAt: null, createdAt: date, updatedAt: date }], nextCursor: null },
+      data: { items: [{ id: name, name, description: null, archivedAt: null, documentCount: 0, createdAt: date, updatedAt: date }], nextCursor: null },
       requestId: 'fixture',
     })
     let reads = 0

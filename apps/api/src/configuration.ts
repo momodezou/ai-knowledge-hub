@@ -7,6 +7,7 @@ import { ApiErrorFilter } from './filter/api-error.filter.js';
 import { PrismaProvider } from './infrastructure/database/prisma.provider.js';
 import { LoginRedisProvider } from './infrastructure/redis/login-redis.provider.js';
 import { AuthRequestMiddleware } from './middleware/auth-request.middleware.js';
+import { MarkdownRequestMiddleware } from './middleware/markdown-request.middleware.js';
 
 @Configuration({
   imports: [koa],
@@ -46,6 +47,7 @@ export class MainConfiguration {
       throw new Error('Koa bodyParser is required to order the authentication request middleware.');
     }
     middleware.insertBefore(AuthRequestMiddleware, bodyParserIndex);
+    middleware.insertBefore(MarkdownRequestMiddleware, bodyParserIndex);
   }
 
   async onServerReady(): Promise<void> {

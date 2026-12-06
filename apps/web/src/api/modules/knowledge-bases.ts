@@ -6,6 +6,11 @@ import type { ApiResponse } from '@/types/http'
 
 const path = '/knowledge-bases'
 
+export async function getKnowledgeBase(id: string, signal: AbortSignal) {
+  const response = await http.get<ApiResponse<KnowledgeBase>>(`${path}/${encodeURIComponent(id)}`, { signal })
+  return response.data.data
+}
+
 export async function listKnowledgeBases(params: KnowledgeBaseListQuery, signal: AbortSignal) {
   const response = await http.get<ApiResponse<KnowledgeBaseListResponse>>(path, { params, signal })
   return response.data.data

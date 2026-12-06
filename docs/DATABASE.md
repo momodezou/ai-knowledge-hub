@@ -18,7 +18,7 @@
 | `message_citations` | `id`, `message_id`, `chunk_id`, `source_document_id`, `source_content_version`, `source_title`, `page_number`, `position` | 随已完成的助手消息原子写入。分块清理可将 `chunk_id` 置空，保留版本与展示元数据。旧版本或已删除来源在历史中标明 |
 | `tags` | `id`, `owner_id`, `name`, `normalized_name` | `(owner_id, normalized_name)` 唯一 |
 | `document_tags` | `document_id`, `tag_id`, `owner_id` | 文档与标签的多对多映射，复合约束确保同属一个用户 |
-| `async_tasks` | `id`, `owner_id`, `type`, `resource_id`, `resource_version`, `status`, `run_token`, `run_lease_expires_at`, `error_code`, `created_at`, `updated_at` | 保存业务任务状态。重新索引按文档、内容版本和任务类型限制最多一个 `queued` 或 `running` 任务。执行租约用于校验写入者 |
+| `async_tasks` | `id`, `owner_id`, `type`, `resource_id`, `resource_version`, `status`, `run_token`, `run_lease_expires_at`, `error_code`, `created_at`, `updated_at` | 保存业务任务状态。索引任务按文档、内容版本和任务类型限制最多一个 `queued` 或 `running` 任务。执行租约用于校验写入者 |
 | `outbox_events` | `id`, `task_id`, `event_type`, `document_id`, `content_version`, `state`, `attempt_count`, `next_attempt_at`, `lease_token`, `lease_expires_at`, `published_at`, `last_error_code`, `created_at`, `updated_at` | 每个任务一条事件，`task_id` 唯一。事件 ID 用作 BullMQ `jobId`。按状态和下次尝试时间索引待投递事件，并按租约到期时间索引可恢复事件 |
 | `ai_logs` | `id`, `user_id`, `request_id`, `task_id`, `message_id`, `model`, `operation`, `duration_ms`, `input_tokens`, `output_tokens`, `status`, `error_code`, `created_at` | 记录用量和诊断元数据。BullMQ 作业可关联 `task_id`，SSE 问答可关联 `message_id`，按用户、操作和日期统计 |
 | `audit_logs` | `id`, `actor_id`, `action`, `target_type`, `target_id`, `result`, `created_at` | 记录管理操作，按时间和操作者查询 |
@@ -35,6 +35,16 @@
 `knowledge_bases` 使用 UUID 主键，`owner_id` 引用 `users.id`，删除用户时由外键限制，主键更新时级联。Prisma 在创建时生成 UUID，API 将时间序列化为 UTC。`created_at` 和 `archived_at` 使用 `timestamptz(6)`，分页使用的 `updated_at` 固定为 `timestamptz(3)`，与 JavaScript 日期和游标的毫秒精度一致。名称为 `varchar(100)`，简介为可空的 `varchar(500)`。归档通过第一次填充 `archived_at` 保留历史记录。
 
 迁移 `20261205000000_add_knowledge_bases` 从基线和当前 Prisma 模型离线生成。SQL 在一个事务内创建该表、组合索引和归属外键。2026-12-05 经授权在 Neon development 核对 pooled、direct 和历史后，使用现有 Prisma 配置执行 `migrate deploy`。迁移状态为最新，新表、约束和索引已核验，`users` 与 `sessions` 的列、约束及索引与迁移前一致。生产迁移沿用独立发布流程。 [迁移 SQL](../apps/api/prisma/migrations/20261205000000_add_knowledge_bases/migration.sql)
+
+## Task 7 文档与 Markdown 迁移
+
+迁移 `20261206000000_add_markdown_documents` 增加 `documents`、`document_markdown_versions`、`async_tasks` 和 `outbox_events`。`documents(knowledge_base_id, owner_id)` 引用 `knowledge_bases(id, owner_id)`，`async_tasks(resource_id, owner_id)` 引用 `documents(id, owner_id)`。版本主键使用 `(document_id, content_version)`，每个任务通过唯一 `task_id` 关联一个 Outbox 事件。`file_name` 存放在线 Markdown 标题，`object_key` 可空，`size_bytes` 存放当前正文的 UTF-8 字节数。文档 `updated_at` 使用 `timestamptz(3)`，与游标精度一致，列表按知识库、归属、删除标记、更新时间和 ID 索引。
+
+新增 SQL 包裹在一个事务中。除离线生成的结构差异外，SQL 显式检查文档大小和版本范围，并为 `embed_document`、`reindex_document` 的 `queued` 和 `running` 状态建立部分唯一索引。Outbox 按状态与下次尝试时间、租约到期时间建立索引。存量知识库只增加外键引用所需的唯一索引。 [迁移 SQL](../apps/api/prisma/migrations/20261206000000_add_markdown_documents/migration.sql)
+
+创建、保存和软删除在 `ReadCommitted` 事务内按归属读取知识库并使用 `FOR SHARE` 锁定该行，归档更新必须等锁释放，先完成归档时后续写入会返回冲突。保存按文档归属、删除标记及 `expectedContentVersion` 条件递增版本。读取当前正文使用单条 SQL 按当前版本连接版本表，正文与响应版本来自同一快照。软删除保留历史正文、任务和待投递事件。Task 8 领取及处理事件时须核对当前版本、软删除和归档状态。 [PostgreSQL 行级锁](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS)
+
+**Neon Development 迁移已通过。** 2026-12-06 获授权后，核对 pooled 和 direct 的开发目标、两条已应用迁移校验值与唯一待执行项。使用现有 `prisma.config.ts` 执行 `prisma migrate deploy`，随后由 `prisma migrate status` 确认已到最新。核验四张新表、归属外键、列精度、版本检查、Outbox 唯一索引和在途任务部分唯一索引。迁移前后 `users`、`sessions`、`knowledge_bases` 的数据行数及摘要一致。现有表结构仅增加用于复合归属外键的知识库唯一索引。生产迁移按独立发布流程执行。 [验收记录](../logs/daily/2026-12-06.md#task-7-数据库迁移与真实业务验收)
 
 ## Markdown 版本与索引发布
 

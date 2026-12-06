@@ -15,7 +15,17 @@ export function createAppRouter(pinia: Pinia, history: RouterHistory = createWeb
       { path: '/register', name: 'register', component: AuthView, props: { mode: 'register' }, meta: { guestOnly: true } },
       {
         path: '/app', component: BasicLayout, meta: { requiresAuth: true },
-        children: [{ path: '', name: 'home', component: KnowledgeBases }],
+        children: [
+          { path: '', name: 'home', component: KnowledgeBases },
+          {
+            path: 'knowledge-bases/:knowledgeBaseId/documents', name: 'documents', props: true,
+            component: () => import('@/views/Documents/index.vue'),
+          },
+          {
+            path: 'knowledge-bases/:knowledgeBaseId/documents/:documentId', name: 'document-editor', props: true,
+            component: () => import('@/views/Documents/Editor.vue'),
+          },
+        ],
       },
       { path: '/:pathMatch(.*)*', redirect: '/app' },
     ],

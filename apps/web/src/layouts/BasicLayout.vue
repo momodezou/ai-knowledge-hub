@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { provide, ref, shallowRef } from 'vue'
 import { HttpError } from '@/api/http'
 import BrandLink from '@/components/BrandLink.vue'
 import { useAuthStore } from '@/stores/auth'
+import { confirmWorkspaceLeave } from './workspace-navigation'
 
 const auth = useAuthStore()
 const exiting = ref(false)
 const logoutError = ref('')
+const confirmLeave = shallowRef<() => boolean>()
+provide(confirmWorkspaceLeave, confirmLeave)
 
 async function logout() {
-  if (exiting.value) return
+  if (exiting.value || confirmLeave.value?.() === false) return
   exiting.value = true
   logoutError.value = ''
   try {
@@ -46,8 +49,8 @@ async function logout() {
       </aside>
       <el-main class="content">
         <p v-if="logoutError" class="logout-error" role="alert">{{ logoutError }}</p>
-        <RouterView v-slot="{ Component }">
-          <component :is="Component" :key="auth.user?.id" />
+        <RouterView v-slot="{ Component, route }">
+          <component :is="Component" :key="`${auth.user?.id}:${route.path}`" />
         </RouterView>
       </el-main>
     </div>

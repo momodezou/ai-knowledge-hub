@@ -65,6 +65,7 @@ describe('Knowledge base HTTP API (offline Prisma double)', () => {
     };
     mockClassProperty(PrismaProvider, 'client', {
       session: { findUnique: async ({ where }: { where: { tokenHash: string } }) => sessions.get(where.tokenHash) },
+      document: { count: async () => 0 },
       knowledgeBase: {
         create: async ({ data }: { data: Pick<KnowledgeBase, 'name' | 'description' | 'ownerId'> }) => {
           assert.ok(data.ownerId);
@@ -72,7 +73,10 @@ describe('Knowledge base HTTP API (offline Prisma double)', () => {
           rows.set(row.id, row);
           return row;
         },
-        findUnique: async ({ where }: { where: OwnedId }) => lookup(where),
+        findUnique: async ({ where }: { where: OwnedId }) => {
+          const row = lookup(where);
+          return row && { ...row, _count: { documents: 0 } };
+        },
         findMany: async ({ where, orderBy, take }: { where: ListWhere; orderBy: unknown; take: number }) => {
           assert.ok(where.ownerId);
           assert.deepEqual(orderBy, [{ updatedAt: 'desc' }, { id: 'desc' }]);
@@ -87,7 +91,8 @@ describe('Knowledge base HTTP API (offline Prisma double)', () => {
             .filter(row => !after || row.updatedAt < after[0].updatedAt.lt ||
               (+row.updatedAt === +after[1].updatedAt && row.id < after[1].id.lt))
             .sort((a, b) => +b.updatedAt - +a.updatedAt || (a.id < b.id ? 1 : -1))
-            .slice(0, take);
+            .slice(0, take)
+            .map(row => ({ ...row, _count: { documents: 0 } }));
         },
         updateManyAndReturn: async ({ where, data }: {
           where: OwnedId & { archivedAt: null };
@@ -114,7 +119,7 @@ describe('Knowledge base HTTP API (offline Prisma double)', () => {
     const created = await create(alice, { name: '  学习笔记  ', description: '  第一版  ' }).expect(201);
     const entry = created.body.data;
     assert.deepEqual(entry, {
-      id: idAt(1), name: '学习笔记', description: '第一版', archivedAt: null,
+      id: idAt(1), name: '学习笔记', description: '第一版', archivedAt: null, documentCount: 0,
       createdAt: now.toISOString(), updatedAt: now.toISOString(),
     });
     assert.match(created.body.requestId, /^[0-9a-f-]{36}$/);

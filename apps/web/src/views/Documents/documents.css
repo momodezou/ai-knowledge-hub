@@ -1,0 +1,13 @@
+.documents { min-width: 0; }
+.documents a { color: #214934; text-underline-offset: 0.2em; }
+.breadcrumbs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-block-end: 1rem; color: var(--color-muted); font-size: 0.92rem; overflow-wrap: anywhere; }
+.documents-header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem; margin-block-end: 1.25rem; }
+.documents-header h1 { font-size: clamp(1.55rem, 3vw, 2.4rem); line-height: 1.2; overflow-wrap: anywhere; }
+.document-meta { color: var(--color-muted); font-size: 0.88rem; }
+.documents-header .document-meta { margin-block-start: 0.35rem; }
+.document-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.55rem; }
+.document-actions .el-button { margin: 0; }
+.document-state { padding: 1.25rem; border: 1px dashed var(--color-border); border-radius: 8px; color: var(--color-muted); }
+.document-state .el-button { margin-block-start: 0.65rem; }
+.documents :is(input, textarea) { min-width: 0; padding: 0.55rem 0.7rem; border: 1px solid #c8d9cf; border-radius: 7px; background: white; color: var(--color-text); font: inherit; }
+.document-error { color: #962f26; }

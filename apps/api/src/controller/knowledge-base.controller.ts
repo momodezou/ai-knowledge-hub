@@ -5,8 +5,9 @@ import { ApiError } from '../errors/api-error.js';
 import { AuthenticationMiddleware, getAuthenticatedSession } from '../middleware/authentication.middleware.js';
 import { KnowledgeBaseService } from '../service/knowledge-base.service.js';
 import {
-  readCreateKnowledgeBase, readKnowledgeBaseId, readKnowledgeBaseList, readUpdateKnowledgeBase,
+  readCreateKnowledgeBase, readKnowledgeBaseList, readUpdateKnowledgeBase,
 } from '../utils/knowledge-base-validation.js';
+import { readResourceId } from '../utils/resource-query.js';
 
 @Controller('/knowledge-bases', { sensitive: true, middleware: [AuthenticationMiddleware] })
 export class KnowledgeBaseController {
@@ -32,14 +33,14 @@ export class KnowledgeBaseController {
   @Get('/:id')
   async detail(@Param('id') id: string) {
     const { user } = getAuthenticatedSession(this.ctx);
-    return this.reply(await this.knowledgeBases.get(user.id, readKnowledgeBaseId(id)));
+    return this.reply(await this.knowledgeBases.get(user.id, readResourceId(id)));
   }
 
   @Patch('/:id')
   async update(@Param('id') id: string) {
     const { user } = getAuthenticatedSession(this.ctx);
     const input = readUpdateKnowledgeBase(this.jsonBody());
-    return this.reply(await this.knowledgeBases.update(user.id, readKnowledgeBaseId(id), input));
+    return this.reply(await this.knowledgeBases.update(user.id, readResourceId(id), input));
   }
 
   private jsonBody(): unknown {

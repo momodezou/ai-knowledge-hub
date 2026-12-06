@@ -51,6 +51,8 @@ Task 5.2 使用可复用的 `AuthenticationMiddleware` 保护路由，例如 `@G
 
 ## 文档任务与 Transactional Outbox
 
+Task 7 实现在线 Markdown 的业务事务和 `pending` 事件写入。Task 8 接手投递与消费，并按当前文档版本、软删除和归档状态处理事件。Web 使用 `markdown-it` 解析 Markdown，禁用原始 HTML 和图片，并用 DOMPurify 按标签与属性白名单清洗后渲染。 [解析器](https://github.com/markdown-it/markdown-it) · [HTML 清洗器](https://github.com/cure53/DOMPurify)
+
 1. 上传确认校验资源归属、大小和对象元数据，安排 `parse_document`。解析后按版本记录结果并安排 `embed_document`，已解析的 Markdown 可在线阅读和编辑。文档总结继续使用 `summarize_document`。文档类任务使用同一持久化投递流程。
 2. 创建或编辑 Markdown 时，API 在一个 PostgreSQL 事务内写入文本及版本、递增或初始化 `content_version`、将索引状态设为 `queued`，并插入 `async_tasks` 和对应 `outbox_events`。同版本主动重新索引复用该事务边界，保留 `content_version`，只为已失败的当前版本创建新任务，在途请求返回已有 `taskId`。API 在事务成功后返回，由 Dispatcher 接手 Redis 投递。
 3. Dispatcher 随 Worker 启动，以 `FOR UPDATE SKIP LOCKED` 在短事务中批量领取到期事件，写入独占租约并提交。随后通过生产者 `Queue.add` 发送 `{ outboxEventId, taskId, documentId, contentVersion }`，`jobId` 固定为 `outboxEventId`。Redis 确认后，Dispatcher 按租约令牌将事件标为 `published`。网络调用在 PostgreSQL 事务外进行。

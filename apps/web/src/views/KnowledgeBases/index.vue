@@ -133,9 +133,10 @@ async function submit() {
       <ul v-if="items.length" class="library-grid">
         <li v-for="item in items" :key="item.id" class="library-card">
           <span class="book-icon" aria-hidden="true"></span>
-          <h2>{{ item.name }}</h2>
+          <h2><RouterLink :to="{ name: 'documents', params: { knowledgeBaseId: item.id } }">{{ item.name }}</RouterLink></h2>
           <p v-if="item.description" class="description">{{ item.description }}</p>
           <footer>
+            <p class="document-count">{{ item.documentCount }} 篇文档</p>
             <time :datetime="item.archivedAt ?? item.updatedAt">
               {{ item.archivedAt ? '归档于' : '更新于' }} {{ dateFormat.format(new Date(item.archivedAt ?? item.updatedAt)) }}
             </time>
@@ -240,6 +241,9 @@ h1 { font-size: clamp(1.8rem, 4vw, 2.6rem); line-height: 1.12; letter-spacing: -
   box-shadow: 0 0 0 6px #ecf5ec;
 }
 .library-card h2 { margin: 0; font-size: 1.1rem; overflow-wrap: anywhere; }
+.library-card h2 a { color: inherit; text-underline-offset: 0.2em; }
+.library-card h2 a:hover { color: #296245; }
+.document-count { margin-block-end: 0.25rem; }
 .description { margin-block: 0.45rem 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-muted); }
 .library-card footer { margin-block-start: auto; padding-block-start: 1rem; color: var(--color-muted); font-size: 0.8rem; }
 .card-actions { gap: 0.35rem; margin-block-start: 0.3rem; }

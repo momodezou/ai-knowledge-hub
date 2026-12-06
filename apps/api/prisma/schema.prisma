@@ -19,6 +19,42 @@ enum UserStatus {
   disabled
 }
 
+enum DocumentSourceType {
+  upload
+  markdown_editor
+}
+
+enum DocumentStatus {
+  pending_upload
+  queued
+  processing
+  ready
+  failed
+}
+
+enum AsyncTaskType {
+  parse_document
+  embed_document
+  reindex_document
+  summarize_document
+  cleanup_document
+}
+
+enum AsyncTaskStatus {
+  queued
+  running
+  succeeded
+  failed
+  superseded
+}
+
+enum OutboxState {
+  pending
+  dispatching
+  published
+  dead_letter
+}
+
 model User {
   id             String          @id @db.Uuid
   email          String          @unique
@@ -34,17 +70,95 @@ model User {
 }
 
 model KnowledgeBase {
-  id          String    @id @default(uuid()) @db.Uuid
-  ownerId     String    @map("owner_id") @db.Uuid
-  name        String    @db.VarChar(100)
-  description String?   @db.VarChar(500)
-  archivedAt  DateTime? @map("archived_at") @db.Timestamptz(6)
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
-  owner       User      @relation(fields: [ownerId], references: [id])
+  id          String     @id @default(uuid()) @db.Uuid
+  ownerId     String     @map("owner_id") @db.Uuid
+  name        String     @db.VarChar(100)
+  description String?    @db.VarChar(500)
+  archivedAt  DateTime?  @map("archived_at") @db.Timestamptz(6)
+  createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  owner       User       @relation(fields: [ownerId], references: [id])
+  documents   Document[]
 
+  @@unique([id, ownerId])
   @@index([ownerId, updatedAt(sort: Desc), id(sort: Desc)])
   @@map("knowledge_bases")
+}
+
+model Document {
+  id               String                    @id @default(uuid()) @db.Uuid
+  knowledgeBaseId  String                    @map("knowledge_base_id") @db.Uuid
+  ownerId          String                    @map("owner_id") @db.Uuid
+  sourceType       DocumentSourceType        @map("source_type")
+  objectKey        String?                   @unique @map("object_key")
+  fileName         String                    @map("file_name") @db.VarChar(200)
+  mimeType         String                    @map("mime_type")
+  sizeBytes        Int                       @map("size_bytes")
+  contentVersion   Int                       @map("content_version")
+  indexedVersion   Int?                      @map("indexed_version")
+  status           DocumentStatus
+  errorCode        String?                   @map("error_code")
+  deletedAt        DateTime?                 @map("deleted_at") @db.Timestamptz(6)
+  createdAt        DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  knowledgeBase    KnowledgeBase             @relation(fields: [knowledgeBaseId, ownerId], references: [id, ownerId])
+  markdownVersions DocumentMarkdownVersion[]
+  tasks            AsyncTask[]
+
+  @@unique([id, ownerId])
+  @@index([knowledgeBaseId, ownerId, deletedAt, updatedAt(sort: Desc), id(sort: Desc)], map: "documents_list_idx")
+  @@map("documents")
+}
+
+model DocumentMarkdownVersion {
+  documentId     String   @map("document_id") @db.Uuid
+  contentVersion Int      @map("content_version")
+  content        String
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  document       Document @relation(fields: [documentId], references: [id])
+
+  @@id([documentId, contentVersion])
+  @@map("document_markdown_versions")
+}
+
+model AsyncTask {
+  id                String          @id @default(uuid()) @db.Uuid
+  ownerId           String          @map("owner_id") @db.Uuid
+  type              AsyncTaskType
+  resourceId        String          @map("resource_id") @db.Uuid
+  resourceVersion   Int             @map("resource_version")
+  status            AsyncTaskStatus @default(queued)
+  runToken          String?         @map("run_token") @db.Uuid
+  runLeaseExpiresAt DateTime?       @map("run_lease_expires_at") @db.Timestamptz(6)
+  errorCode         String?         @map("error_code")
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+  document          Document        @relation(fields: [resourceId, ownerId], references: [id, ownerId])
+  outboxEvent       OutboxEvent?
+
+  @@map("async_tasks")
+}
+
+model OutboxEvent {
+  id             String        @id @default(uuid()) @db.Uuid
+  taskId         String        @unique @map("task_id") @db.Uuid
+  eventType      AsyncTaskType @map("event_type")
+  documentId     String        @map("document_id") @db.Uuid
+  contentVersion Int           @map("content_version")
+  state          OutboxState   @default(pending)
+  attemptCount   Int           @default(0) @map("attempt_count")
+  nextAttemptAt  DateTime      @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  leaseToken     String?       @map("lease_token") @db.Uuid
+  leaseExpiresAt DateTime?     @map("lease_expires_at") @db.Timestamptz(6)
+  publishedAt    DateTime?     @map("published_at") @db.Timestamptz(6)
+  lastErrorCode  String?       @map("last_error_code")
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  task           AsyncTask     @relation(fields: [taskId], references: [id])
+
+  @@index([state, nextAttemptAt])
+  @@index([state, leaseExpiresAt])
+  @@map("outbox_events")
 }
 
 model Session {

@@ -7,7 +7,7 @@
 | Day 3 | 接入云端基础设施 | 配置 Neon pooled/direct 和独立影子数据库，接入 Prisma 7 Adapter、Upstash TCP TLS 与 OSS。验证迁移、User 和 Session 的真实数据库 CRUD 与约束，以及 `check:infra`。验证生产者 Queue、消费 Worker 和连接释放 |
 | Day 4 | 实现账号与会话 | 完成 Cookie Session、过期和撤销、Origin 与 CSRF 生命周期、按账号及来源 IP 的登录防暴力限制 |
 | Day 5 | 实现知识库管理 | 创建、编辑、列表及归档操作可用，两用户的数据范围测试通过 |
-| Day 6 | 实现文档、OSS 上传与 Markdown 编辑 | 完成签名上传及下载授权，在线创建和编辑按事务写入文本、版本、索引状态、任务及 Outbox，验证冲突与回滚 |
+| Day 6 | 实现文档管理与 Markdown 编辑 | 在线创建和编辑按事务写入文本、版本、索引状态、任务及 Outbox，验证冲突与回滚。文件上传及 OSS 延至后续阶段 |
 | Day 7 | 实现 Dispatcher 和文件解析 | Dispatcher 领取、投递、重试和对账。Worker 解析 PDF、TXT 和 Markdown，验证发布确认丢失、过期租约、死信和消费幂等 |
 | Day 8 | 实现分块、Embedding、重新索引与向量检索 | 选择模型和维度，验证 Worker 原子发布当前版本、失败重试、RAG 版本与归属过滤、旧任务隔离 |
 | Day 9 | 实现 AI 摘要 | 支持摘要生成、查看、失败提示和重试，记录模型用量 |
@@ -51,7 +51,17 @@ Task 5 部署待办保留多副本登录流量排空、格式切换与回滚演�
 | --- | --- | --- |
 | Task 6 知识库管理 | 阶段验收完成 | API 247 项、Web 49 项自动化测试及类型检查和生产构建通过。Neon development 迁移、真实 HTTP 双用户隔离与零残留清理通过。用户于 2026-12-06 确认桌面与移动浏览器人工验收全部通过 |
 
-验收期间 PostgreSQL 就绪探针出现一次连接超时，代理就绪检查重试后恢复，保留为运行观察项。知识库文档数量随 Task 7 的文档模块接入。 [数据库迁移](DATABASE.md#task-6-知识库迁移) · [测试计划](TEST_PLAN.md#task-6-知识库管理) · [最终交付记录](../logs/daily/2026-12-06.md#task-6-最终交付)
+验收期间 PostgreSQL 就绪探针出现一次连接超时，代理就绪检查重试后恢复，保留为运行观察项。 [数据库迁移](DATABASE.md#task-6-知识库迁移) · [测试计划](TEST_PLAN.md#task-6-知识库管理) · [最终交付记录](../logs/daily/2026-12-06.md#task-6-最终交付)
+
+## Day 6 文档管理与 Markdown 编辑
+
+| 阶段 | 状态 | 交付 |
+| --- | --- | --- |
+| Task 7 Markdown 文档管理 | 阶段验收完成 | API 255 项、Web 54 项自动化测试、TypeScript 检查与生产构建通过。Neon Development 迁移、真实业务、双用户隔离、事务回滚、并发保存、归档互斥及零残留清理通过。用户于 2026-12-06 确认浏览器人工验收全部通过 |
+| Task 8 待投递事件接管 | 待接入 | Task 7 的 Outbox 事件已持久化为 `pending`，尚未投递。由 Task 8 的 Dispatcher 与 BullMQ 接管 |
+| 文件上传与 OSS | 待实现 | 接入 PDF、TXT 等文件上传、对象校验及授权下载 |
+
+PostgreSQL 就绪检查偶发超时继续作为运行观察项。 [API 契约](API.md#文档管理与-markdown-编辑) · [数据库迁移](DATABASE.md#task-7-文档与-markdown-迁移) · [测试计划](TEST_PLAN.md#task-7-文档管理与-markdown-编辑) · [最终交付记录](../logs/daily/2026-12-06.md#task-7-最终交付)
 
 ## 根目录脚本规划
 

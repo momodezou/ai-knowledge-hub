@@ -1,7 +1,7 @@
 import type { KnowledgeBase } from '@ai-knowledge-hub/shared'
 import { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios'
 import ElementPlus from 'element-plus'
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { http } from '@/api/http'
 import KnowledgeBases from './index.vue'
@@ -10,13 +10,15 @@ const originalAdapter = http.defaults.adapter
 const date = '2026-12-05T08:00:00.000Z'
 const entry: KnowledgeBase = {
   id: '9f087913-148a-460e-aa92-ccbcfbaaff93', name: '读书笔记', description: '第一版',
-  archivedAt: null, createdAt: date, updatedAt: date,
+  archivedAt: null, documentCount: 2, createdAt: date, updatedAt: date,
 }
 let wrapper: VueWrapper | undefined
 
 function open(adapter: AxiosAdapter) {
   http.defaults.adapter = adapter
-  wrapper = mount(KnowledgeBases, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+  wrapper = mount(KnowledgeBases, {
+    attachTo: document.body, global: { plugins: [ElementPlus], stubs: { RouterLink: RouterLinkStub } },
+  })
   return wrapper
 }
 
@@ -68,6 +70,8 @@ describe('Knowledge base workspace', () => {
     initial.resolve()
     await flushPromises()
     expect(view.get('h2').text()).toBe(entry.name)
+    expect(view.text()).toContain('2 篇文档')
+    expect(view.getComponent(RouterLinkStub).props('to')).toEqual({ name: 'documents', params: { knowledgeBaseId: entry.id } })
     await button(view, '加载更多').trigger('click')
     await flushPromises()
     expect(view.findAll('h2').map(title => title.text())).toEqual(['读书笔记', '算法'])

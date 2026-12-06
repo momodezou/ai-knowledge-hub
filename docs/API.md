@@ -41,8 +41,8 @@
 | 健康检查 | `GET /health`, `GET /health/ready` | 存活探针只检查 API 进程。就绪探针并行检查 PostgreSQL `SELECT 1` 和登录 Redis `PING`，并合并并发探测 |
 | 认证 | `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | 注册、签发或撤销会话、读取当前账号与 CSRF Token |
 | 知识库 | `GET/POST /knowledge-bases`, `GET/PATCH /knowledge-bases/{id}` | 列表、创建、详情、编辑和归档 |
-| 文档 | `GET/POST /knowledge-bases/{id}/documents`, `GET/DELETE /documents/{id}` | 创建上传记录时返回签名上传地址。列表和详情返回处理状态。删除触发清理 |
-| 文档上传与处理 | `POST /documents/{id}/upload-complete`, `POST /documents/{id}/retry`, `GET /documents/{id}/download-url` | 对象校验、接受后台任务、重试和授权下载 |
+| 文档 | `GET /knowledge-bases/{id}/documents`, `GET/DELETE /documents/{id}` | 列表和详情返回处理状态，删除立即屏蔽访问 |
+| 文档上传与处理（后续） | `POST /knowledge-bases/{id}/documents`, `POST /documents/{id}/upload-complete`, `POST /documents/{id}/retry`, `GET /documents/{id}/download-url` | 创建签名上传地址、对象校验、接受后台任务、重试和授权下载 |
 | Markdown | `POST /knowledge-bases/{id}/documents/markdown`, `GET/PATCH /documents/{id}/content` | 在线创建、读取当前 Markdown 文本和保存新版本 |
 | 标签 | `GET/POST /tags`, `PATCH/DELETE /tags/{id}`, `PUT /documents/{id}/tags` | 标签管理与替换文档的标签集合 |
 | 摘要 | `GET/POST /documents/{id}/summary` | 读取当前版本摘要或排队生成 |
@@ -51,7 +51,7 @@
 | 统计 | `GET /stats/overview`, `GET /stats/activity` | 当前用户汇总与指定日期范围内的趋势 |
 | 管理端 | `GET /admin/users`, `PATCH /admin/users/{id}`, `GET /admin/stats`, `GET /admin/tasks`, `GET /admin/audit-logs` | 权限校验后提供账号管理、系统汇总、失败任务和审计 |
 
-文档解析、文档 Embedding、重新索引和 AI 文档总结使用 BullMQ。相关操作返回任务 ID，客户端可以按建议间隔查询状态。签名上传和下载直接与 OSS 传输，业务接口返回短时 URL 与必要参数。
+文档解析、文档 Embedding、重新索引和 AI 文档总结计划使用 BullMQ。Task 7 的 Markdown 写入已记录任务 ID 与待投递事件。队列投递、任务查询，以及使用 OSS 短时签名 URL 的上传与下载由后续阶段接入。
 
 `GET /health/ready` 在 PostgreSQL 和登录 Redis 均可用时返回 `200` 和 `data.status: "ready"`。任一依赖失败或达到探测截止时间时返回 `503` 和 `data.status: "not ready"`。下一次请求可以发起新探测。两种响应均包含 `requestId` 和 `Cache-Control: no-store`，响应不暴露依赖连接信息。
 
@@ -77,7 +77,7 @@
 
 `VALIDATION_ERROR` 可携带 `error.details`。注册字段标识为 `body`、`email` 和 `password`，原因使用固定标识 `required`、`invalid_type`、`invalid_format`、`too_short`、`too_long`、`local_part_too_long`、`unexpected_fields` 或 `weak_password`。错误响应和异常日志均省略原始字段值、请求体、密码哈希和底层错误原文。
 
-注册中间件在内置 `bodyParser` 前检查 Origin 和媒体类型，仅允许 UTF-8 `application/json`，请求体使用未压缩的传输内容。中间件按实际读取字节限制为 8 KiB，覆盖分块请求，并将解析结果交给 Controller。其他接口继续使用应用级解析配置。 [解析问题记录](../logs/issues/0006-koa-body-parser-status.md)
+注册中间件在内置 `bodyParser` 前检查 Origin 和媒体类型，仅允许 UTF-8 `application/json`，请求体使用未压缩的传输内容。中间件按实际读取字节限制为 8 KiB，覆盖分块请求，并将解析结果交给 Controller。 [解析问题记录](../logs/issues/0006-koa-body-parser-status.md)
 
 每个 API 进程最多同时执行两个注册哈希，另外允许十个等待任务。公网开放前仍需配置独立的分布式注册限流。`409` 会暴露邮箱是否已经注册。
 
@@ -105,7 +105,7 @@
 | `GET /knowledge-bases/{id}` | UUID | `200`，`data: KnowledgeBase`，允许详情中查看归档记录 |
 | `PATCH /knowledge-bases/{id}` | UUID，编辑字段或仅 `{ "archive": true }` | `200`，`data: KnowledgeBase` |
 
-成功响应沿用 `{ data, requestId }`，并设置 `Cache-Control: no-store`。`KnowledgeBase` 包含 `id`、`name`、`description`、`archivedAt`、`createdAt` 和 `updatedAt`。简介可为 `null`。时间使用 UTC ISO 8601 字符串，未归档时 `archivedAt` 为 `null`。
+成功响应沿用 `{ data, requestId }`，并设置 `Cache-Control: no-store`。`KnowledgeBase` 包含 `id`、`name`、`description`、`archivedAt`、`documentCount`、`createdAt` 和 `updatedAt`。`documentCount` 是该用户在该知识库中未删除的文档数，归档知识库仍显示历史文档数量。简介可为 `null`。时间使用 UTC ISO 8601 字符串，未归档时 `archivedAt` 为 `null`。
 
 | 列表参数 | 规则 |
 | --- | --- |
@@ -119,13 +119,28 @@
 - 缺少或无效会话返回 `401 UNAUTHENTICATED`。写请求的来源或 CSRF 校验失败返回 `403 INVALID_ORIGIN` 或 `403 INVALID_CSRF_TOKEN`。
 - 资源不存在或不属于当前用户时统一返回 `404 KNOWLEDGE_BASE_NOT_FOUND`。格式错误的 UUID、游标或参数、重复查询参数、未知字段和无效状态转换请求返回 `400 VALIDATION_ERROR`。非 JSON 媒体类型返回 `415 UNSUPPORTED_MEDIA_TYPE`。请求字段不接受 `ownerId`、`archivedAt` 等服务端字段。
 
-## Markdown 编辑
+## 文档管理与 Markdown 编辑
 
-- `POST /knowledge-bases/{id}/documents/markdown` 接收 `title`、`content`，创建版本 `1` 并记录待投递的索引任务，返回 `201`，`data` 含文档 ID、`contentVersion`、文档状态及 `taskId`。
-- `GET /documents/{id}/content` 返回当前 Markdown 的 `content`、`contentVersion` 和索引状态。已解析的上传 Markdown 也适用。文件的 OSS 原件仍通过 `download-url` 获取，当前编辑文本从 `content` 接口读取。
-- `PATCH /documents/{id}/content` 接收完整的 `content` 和读取时的 `expectedContentVersion`。保存后 `contentVersion` 加一并返回 `200` 和新的 `taskId`。版本不匹配返回 `409 DOCUMENT_VERSION_CONFLICT`，由客户端重新读取并处理冲突。
-- 文档变更、索引状态、待投递任务与 Outbox 事件在同一 PostgreSQL 事务中提交。`201` 或 `200` 表示已持久接受任务，Dispatcher 随后投递到 BullMQ。保存后文本立即可读，旧版本分块立即退出 RAG，新版本原子发布后才可检索。 [数据库设计](DATABASE.md)
-- `POST /documents/{id}/retry` 对已失败的当前版本返回 `202` 和新 `taskId`，复用该内容版本并通过 Outbox 投递。如当前版本已有在途任务，返回已有 `taskId`。客户端使用 `GET /tasks/{id}` 查询状态。瞬时投递失败由服务端重试，确认无法自动恢复时任务显示 `failed`。
+以下接口需要有效 Cookie Session。写请求继续校验 `Origin` 和会话绑定的 `X-CSRF-Token`。除 `204` 外，成功响应使用 `{ data, requestId }`，文档成功响应设置 `Cache-Control: no-store`。
+
+| 接口 | 请求 | 成功响应 |
+| --- | --- | --- |
+| `GET /knowledge-bases/{id}/documents` | `search`、`cursor`、`limit` 均可选 | `200`，`data` 含 `items`、`nextCursor` |
+| `POST /knowledge-bases/{id}/documents/markdown` | `{ title, content }` | `201`，文档元数据和 `taskId`，内容版本为 `1` |
+| `GET /documents/{id}` | 文档 UUID | `200`，文档元数据 |
+| `GET /documents/{id}/content` | 文档 UUID | `200`，文档元数据及同版本的 `content` |
+| `PATCH /documents/{id}/content` | `{ content, expectedContentVersion }` | `200`，更新后的元数据和新 `taskId` |
+| `DELETE /documents/{id}` | 文档 UUID | `204`，软删除，无响应体 |
+
+元数据包含 `id`、`knowledgeBaseId`、`fileName`、`sourceType`、`mimeType`、`sizeBytes`、`contentVersion`、`indexedVersion`、`status`、`errorCode`、`createdAt` 和 `updatedAt`。在线创建将去除首尾空白的 `title` 原样存入 `fileName`，接受 1–200 个 Unicode 码点，无需 `.md` 扩展名。`sizeBytes` 是当前在线正文的 UTF-8 字节数。正文允许空字符串并保留空白，最大 512 KiB。Markdown 写请求接受未压缩的 UTF-8 `application/json`，原始 JSON 请求体上限为 3 MiB 加 4 KiB，以容纳 JSON 转义。
+
+`search` 对 `fileName` 做大小写不敏感的字面子串匹配，去除首尾空白，最多 200 个 Unicode 码点。`limit` 默认 20，范围 1–100。列表按 `updatedAt DESC, id DESC` 排序，改动搜索条件时从第一页开始。后续页使用上页 `nextCursor`，末页返回 `null`。
+
+- 没有有效会话返回 `401 UNAUTHENTICATED`，来源或 CSRF 校验失败返回 `403`。他人的资源、已删除文档和不存在的资源返回对应的 `404 KNOWLEDGE_BASE_NOT_FOUND` 或 `404 DOCUMENT_NOT_FOUND`。
+- 归档知识库允许读取，创建、保存和删除返回 `409 KNOWLEDGE_BASE_ARCHIVED`。保存版本不匹配返回 `409 DOCUMENT_VERSION_CONFLICT`，客户端保留草稿并由用户处理。当前正文不可用返回 `409 DOCUMENT_CONTENT_UNAVAILABLE`。
+- 无效 UUID、游标、JSON 或字段返回 `400 VALIDATION_ERROR`。正文或 JSON 超限返回 `413 PAYLOAD_TOO_LARGE`，不受支持的媒体类型、字符集或压缩编码返回 `415 UNSUPPORTED_MEDIA_TYPE`。
+
+创建和保存把文档当前版本、该版本正文、`queued` 的 `reindex_document` 任务及 `pending` Outbox 事件在一个事务中提交。成功后正文立即可读。Task 8 后续接管待投递事件。上传、重试、任务查询和索引发布接口随各阶段接入。 [数据库设计](DATABASE.md#task-7-文档与-markdown-迁移)
 
 ## RAG 问答 SSE
 
