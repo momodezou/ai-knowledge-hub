@@ -91,7 +91,8 @@ function database(alice: Account, bob: Account) {
         const row = findDocument({ id, ownerId, deletedAt: null });
         if (!row) return [];
         const version = store.versions.find(v => v.documentId === id && v.contentVersion === row.contentVersion);
-        return [{ ...row, content: version?.content ?? null }];
+        const task = store.tasks.find(candidate => candidate.resourceId === id && candidate.resourceVersion === row.contentVersion);
+        return [{ ...row, content: version?.content ?? null, taskId: task?.id ?? null }];
       },
       knowledgeBase: {
         async findMany({ where, include }: {
@@ -171,6 +172,17 @@ function database(alice: Account, bob: Account) {
     session: { findUnique: async ({ where }: { where: { tokenHash: string } }) => sessions.get(where.tokenHash) },
     get knowledgeBase() { return delegates(data).knowledgeBase; },
     get document() { return delegates(data).document; },
+    asyncTask: { async findUnique({ where }: { where: {
+      id: string; ownerId: string; document: { is: { ownerId: string; deletedAt: null; knowledgeBase: { is: { ownerId: string } } } };
+    } }) {
+      assert.deepEqual(where.document.is, { ownerId: where.ownerId, deletedAt: null, knowledgeBase: { is: { ownerId: where.ownerId } } });
+      const task = data.tasks.find(row => row.id === where.id && row.ownerId === where.ownerId);
+      const document = data.documents.find(row => row.id === task?.resourceId && row.ownerId === where.ownerId && !row.deletedAt);
+      return task && document ? {
+        id: task.id, type: task.type, resourceId: task.resourceId, resourceVersion: task.resourceVersion, status: task.status,
+        errorCode: 'internal fixture error', createdAt: date, updatedAt: date,
+      } : null;
+    } },
     $queryRaw: (sql: TemplateStringsArray, id: string, ownerId: string) => delegates(data).$queryRaw(sql, id, ownerId),
     async $transaction<T>(fn: (tx: ReturnType<typeof delegates>) => Promise<T>, options: { isolationLevel: string }) {
       assert.equal(options.isolationLevel, 'ReadCommitted');
@@ -228,7 +240,22 @@ describe('Markdown document HTTP API (offline Prisma double)', () => {
       resourceVersion: 1, status: 'queued', type: 'reindex_document' }]);
     assert.deepEqual(db.data.events, [{ taskId, documentId: document.id, contentVersion: 1, state: 'pending', eventType: 'reindex_document' }]);
     assert.deepEqual((await get(documentPath(document.id)).expect(200)).body.data, document);
-    assert.deepEqual((await get(`${documentPath(document.id)}/content`).expect(200)).body.data, { ...document, content: '' });
+    assert.deepEqual((await get(`${documentPath(document.id)}/content`).expect(200)).body.data, { ...document, content: '', taskId });
+  });
+
+  it('returns only an owned task and rejects deleted documents, other owners and anonymous requests', async () => {
+    const { id, taskId } = (await create('任务状态').expect(201)).body.data;
+    const endpoint = `/api/v1/tasks/${taskId}`;
+    const result = await get(endpoint).expect(200);
+    assert.equal(result.headers['cache-control'], 'no-store');
+    assert.deepEqual(result.body.data, {
+      id: taskId, type: 'reindex_document', resourceId: id, resourceVersion: 1, status: 'queued',
+      errorCode: null, createdAt: date.toISOString(), updatedAt: date.toISOString(), processingAvailable: false,
+    });
+    await http().get(endpoint).expect(401);
+    await get(endpoint, bob).expect(404);
+    await write('delete', documentPath(id)).expect(204);
+    assert.equal((await get(endpoint).expect(404)).body.error.code, 'TASK_NOT_FOUND');
   });
 
   it('paginates literal names at equal timestamps and excludes another owner', async () => {
@@ -344,9 +371,10 @@ describe('Markdown document HTTP API (offline Prisma double)', () => {
     assert.equal(response.body.data.sizeBytes, boundary);
     await save(response.body.data.id, 1, '📚'.repeat(boundary / 4)).expect(200);
     await create('过大', '📚'.repeat(boundary / 4) + 'x').expect(413);
-    await write('post', writePath).type('json').send(' '.repeat(boundary * 6 + 4097)).expect(413);
+    // The header alone exceeds the limit. Sending the whole body can race the early close on Windows.
+    await write('post', writePath).type('json').set('Content-Length', String(boundary * 6 + 4097)).send(' ').expect(413);
     const chunk = Buffer.alloc(boundary, ' ');
-    const chunked = await sendChunkedRequest(writePath, Array<Buffer>(7).fill(chunk), {
+    const chunked = await sendChunkedRequest(writePath, [...Array<Buffer>(6).fill(chunk), Buffer.alloc(4097, ' ')], {
       headers: { Cookie: cookie(alice), 'X-CSRF-Token': createCsrfToken(alice.session.id) },
     });
     assert.equal(chunked.status, 413);

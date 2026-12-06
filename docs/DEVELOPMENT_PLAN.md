@@ -58,7 +58,7 @@ Task 5 部署待办保留多副本登录流量排空、格式切换与回滚演�
 | 阶段 | 状态 | 交付 |
 | --- | --- | --- |
 | Task 7 Markdown 文档管理 | 阶段验收完成 | API 255 项、Web 54 项自动化测试、TypeScript 检查与生产构建通过。Neon Development 迁移、真实业务、双用户隔离、事务回滚、并发保存、归档互斥及零残留清理通过。用户于 2026-12-06 确认浏览器人工验收全部通过 |
-| Task 8 待投递事件接管 | 待接入 | Task 7 的 Outbox 事件已持久化为 `pending`，尚未投递。由 Task 8 的 Dispatcher 与 BullMQ 接管 |
+| Task 8 BullMQ 与 Outbox | 阶段验收完成 | 离线检查、Neon Development 与开发 Upstash 真实集成均通过。用户于 2026-12-06 确认浏览器人工验收全部通过。测试资源零残留，已有业务数据与 5 条 `pending` 事件保持原状。Task 9 注册真实索引处理器后再开启业务队列，主动重试接口由 Task 9 接入 |
 | 文件上传与 OSS | 待实现 | 接入 PDF、TXT 等文件上传、对象校验及授权下载 |
 
 PostgreSQL 就绪检查偶发超时继续作为运行观察项。 [API 契约](API.md#文档管理与-markdown-编辑) · [数据库迁移](DATABASE.md#task-7-文档与-markdown-迁移) · [测试计划](TEST_PLAN.md#task-7-文档管理与-markdown-编辑) · [最终交付记录](../logs/daily/2026-12-06.md#task-7-最终交付)
@@ -67,7 +67,7 @@ PostgreSQL 就绪检查偶发超时继续作为运行观察项。 [API 契约](A
 
 | 脚本 | 当前状态 | 接入阶段与用途 |
 | --- | --- | --- |
-| `dev` | 根脚本已声明，等待应用接入 | Day 2 并行启动 Web、API 和 Worker 的开发入口 |
+| `dev` | 已接入 | 并行启动 Web 和 API，Worker 通过独立的 `dev:worker` 启动 |
 | `build` | 根脚本已声明，等待应用接入 | Day 2 构建各工作区产物 |
 | `test` | 根脚本已声明，等待各子包接入 | Day 2 接入测试命令，随功能阶段增加用例 |
 | `typecheck` | 规划 | Day 2 接入各 TypeScript 子包的类型检查 |

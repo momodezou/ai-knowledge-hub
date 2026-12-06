@@ -37,6 +37,14 @@ MidwayJS API、Worker 与 Prisma 7 的 `prisma.config.ts` 按显式绝对路径�
 2. 向所有实例统一更新密钥，验证旧实例已退出且新实例配置一致，再恢复登录流量。滚动更新期间保持登录暂停，避免两组 Redis 计数器同时接收流量。
 3. 新密钥生成新的 Redis 键空间。旧计数器继续消耗各自的剩余 TTL，默认窗口最长 15 分钟，交由 Redis 自然过期。记录切换时点和当时配置的最大窗口，保留该窗口作为旧键的到期观察期。
 
+## 文档队列与验收
+
+独立入口为 `pnpm --filter @ai-knowledge-hub/api dev:worker`。根 `pnpm dev` 启动 API 和 Web，Worker 单独运行。生产入口为 `start:worker`。默认 `DOCUMENT_QUEUE_ENABLED=false`，并且真实处理器注册表为空。任一门禁未满足时，Worker 退出且保留 `pending` 事件。Task 9 部署真实处理器后再开启配置。Worker 通过现有 `REDIS_URL` 的 TCP TLS 连接使用 `akh-development` 或 `akh-production` 前缀，生产者和消费者分别持有 Redis 客户端。Redis 淘汰策略由部署负责人核对。 [连接与保留策略](TDD.md#bullmq-与-upstash-连接)
+
+`pnpm --filter @ai-knowledge-hub/api run test:document-queue:integration --dry-run` 离线验证开发目标与业务队列门禁。获取开发库及开发 Redis 写入授权后，启动根目录 `pnpm dev`，确认 5173 端口的 Web 代理可访问 API，再使用同一验收命令的 `--development` 参数。脚本只读核对 direct 端点迁移校验值，通过 pooled 端点建立独立测试资源。测试用户仅使用短时 Session，通过本地代理查询持久化任务状态。专属随机队列使用测试入口独有的处理器验证领取、投递、同 ID 去重与首次失败重试。测试文档的索引版本保持为空。
+
+关停测试 Dispatcher 和 Worker 后，按确认的 ID 清理数据库记录，销毁专属测试队列并核对残留，比较验收前后的已有业务摘要，最后关闭连接。2026-12-06 已在 Neon Development 与开发 Upstash 通过上述集成验收，七类数据库记录及专属队列键残留均为 0，已有 5 条业务 `pending` 事件保持原状。Task 9 注册真实处理器及事务内发布逻辑后再打开业务队列。 [验收记录](../logs/daily/2026-12-06.md#task-8-真实集成验收)
+
 ## 开发 Redis 真库验收
 
 仓库内的 [开发 Redis 清单](../apps/api/scripts/redis-integration-config.ts) 仅包含 Task 5.4D-R1 只读探针确认的开发端点。Task 5.4D-R3-1 离线复核了根 `.env` 与 API 本地模式的配置。取得 R3-2 独立写入授权后，在本地进程环境中注入该开发实例的 `REDIS_URL`，依次运行 `pnpm --filter @ai-knowledge-hub/api run test:redis --development` 和 `pnpm --filter @ai-knowledge-hub/api run test:redis:faults --development`。第一条失败时停止。URL 必须使用 `rediss://`、清单中的精确主机和显式端口，并包含密码。脚本拒绝生产运行模式、未登记的目标和额外 CLI 参数。

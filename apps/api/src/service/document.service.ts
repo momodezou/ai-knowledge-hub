@@ -3,9 +3,11 @@ import type {
   MarkdownWriteResponse, SaveMarkdownDocumentRequest,
 } from '@ai-knowledge-hub/shared';
 import { Inject, Provide } from '@midwayjs/core';
+import { appEnv } from '../config/env.js';
 import { ApiError } from '../errors/api-error.js';
 import type { Document as DocumentRecord, Prisma } from '../generated/prisma/client.js';
 import { PrismaProvider } from '../infrastructure/database/prisma.provider.js';
+import { documentHandlers } from '../infrastructure/document-queue/handlers.js';
 import type { DocumentFilters } from '../utils/document-validation.js';
 import { encodeResourceCursor, escapeLike } from '../utils/resource-query.js';
 
@@ -16,6 +18,7 @@ function toDocument(row: DocumentMetadataRecord): DocumentMetadata {
     id: row.id, knowledgeBaseId: row.knowledgeBaseId, fileName: row.fileName, sourceType: row.sourceType,
     mimeType: row.mimeType, sizeBytes: row.sizeBytes, contentVersion: row.contentVersion,
     indexedVersion: row.indexedVersion, status: row.status, errorCode: row.errorCode,
+    indexingAvailable: appEnv.documentQueueEnabled && documentHandlers.has('reindex_document'),
     createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
   };
 }
@@ -88,18 +91,24 @@ export class DocumentService {
 
   async getContent(ownerId: string, id: string): Promise<MarkdownContentResponse> {
     // One statement reads the current pointer and that exact immutable version from the same snapshot.
-    const [row] = await this.prisma.client.$queryRaw<(DocumentMetadataRecord & { content: string | null })[]>`
+    const [row] = await this.prisma.client.$queryRaw<(DocumentMetadataRecord & { content: string | null; taskId: string | null })[]>`
       SELECT d.id, d.knowledge_base_id AS "knowledgeBaseId", d.file_name AS "fileName",
              d.source_type::text AS "sourceType", d.mime_type AS "mimeType", d.size_bytes AS "sizeBytes",
              d.content_version AS "contentVersion", d.indexed_version AS "indexedVersion", d.status::text AS status,
-             d.error_code AS "errorCode", d.created_at AS "createdAt", d.updated_at AS "updatedAt", v.content
+             d.error_code AS "errorCode", d.created_at AS "createdAt", d.updated_at AS "updatedAt", v.content, latest.id AS "taskId"
       FROM documents d
       LEFT JOIN document_markdown_versions v ON v.document_id = d.id AND v.content_version = d.content_version
+      LEFT JOIN LATERAL (
+        SELECT t.id FROM async_tasks t
+        WHERE t.resource_id = d.id AND t.owner_id = d.owner_id AND t.resource_version = d.content_version
+          AND t.type = 'reindex_document'
+        ORDER BY t.created_at DESC, t.id DESC LIMIT 1
+      ) latest ON true
       WHERE d.id = ${id}::uuid AND d.owner_id = ${ownerId}::uuid AND d.deleted_at IS NULL
     `;
     if (!row) throw new ApiError('DOCUMENT_NOT_FOUND');
     if (row.content === null) throw new ApiError('DOCUMENT_CONTENT_UNAVAILABLE');
-    return { ...toDocument(row), content: row.content };
+    return { ...toDocument(row), content: row.content, taskId: row.taskId };
   }
 
   async saveMarkdown(ownerId: string, id: string, input: SaveMarkdownDocumentRequest): Promise<MarkdownWriteResponse> {

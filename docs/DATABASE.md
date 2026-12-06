@@ -56,10 +56,14 @@
 
 ## Outbox 投递与恢复
 
+Task 8 复用 Task 7 的表、索引和约束。Dispatcher 仅领取已注册处理器的类型。默认生产处理器表为空，真实 `reindex_document` 的任务和 Outbox 事件保持 `queued` 与 `pending`。每批最多领取 10 条，投递领取和执行使用独立的 60 秒租约。Redis 操作在领取事务提交后执行。两组令牌分别约束投递确认和任务状态更新。
+
 - 事件状态为 `pending`、`dispatching`、`published` 和 `dead_letter`。业务事务只创建 `pending`。Dispatcher 通过 `FOR UPDATE SKIP LOCKED` 批量领取到期事件并写入 `lease_token` 和 `lease_expires_at`，提交后才向 BullMQ 投递。确认结果时必须匹配当前租约令牌，防止已失效的 Dispatcher 覆盖新状态。 [PostgreSQL 锁定查询](https://www.postgresql.org/docs/17/sql-select.html)
 - Redis 载荷包含 `outboxEventId`、`taskId`、`documentId`、`contentVersion`。投递成功后记录 `published_at`，它只表示队列接收。确认丢失时按相同事件 ID 重投，Worker 通过持久任务状态和版本条件处理重复执行，即使旧 Redis 作业已清理也适用。
 - Dispatcher 恢复过期领取租约。瞬时错误按带抖动的指数退避和次数上限处理，耗尽时记录脱敏错误进入 `dead_letter` 并告警。对死信或已投递但超期未完成的任务分批对账。队列不可查询时保留待核查状态，避免把连接失败判为作业不存在。确认作业缺失、任务仍适用且仍有恢复额度时，用同一事件 ID 补投。可重放的死信由运维审计后重新领取。若确认作业已经失败终止或缺失且已耗尽恢复额度，并且无活跃执行，再以条件更新将任务标为 `failed`。只允许当前版本的失败影响文档索引状态，用户可为该版本发起新任务。
 - 终态业务任务及 Outbox 记录至少保留到约定的重放窗口结束。清理前确认任务终态且事件无在途租约或恢复需求。Redis 终态作业可先清理。Worker 收到已不存在的持久任务时跳过业务写入。
+- 当前恢复以每个事件最多 5 次投递领取为上限。超时已发布事件和死信按 `next_attempt_at` 单独分批对账，查询 Redis 错误或收到不明确状态时延后复查。只有确认 Job 丢失或终止，且任务仍适用、无有效执行租约时，才会补投或结算失败。关系不一致的死信留待人工核对。过期版本、已删除或归档资源的任务按 `superseded` 收尾。
+- 执行事务按知识库、文档、任务加锁，锁定后复查归属与版本。运行期间每 20 秒续租，结束以仍有效的 `run_token` 结算。真实处理器通过发布回调将索引结果和成功状态在同一事务内提交。旧令牌或事务完成前过期的令牌无法发布结果。
 
 ## Session 与问答消息
 

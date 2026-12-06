@@ -14,6 +14,7 @@ const apiErrors = {
   DOCUMENT_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '文档不存在' },
   DOCUMENT_CONTENT_UNAVAILABLE: { status: HttpStatus.CONFLICT, message: '当前文档没有可用的 Markdown 正文' },
   DOCUMENT_VERSION_CONFLICT: { status: HttpStatus.CONFLICT, message: '文档已有新版本，请先查看最新内容' },
+  TASK_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '文档任务不存在' },
   RATE_LIMITED: { status: HttpStatus.TOO_MANY_REQUESTS, message: '请稍后重试' },
   RATE_LIMITER_UNAVAILABLE: { status: HttpStatus.SERVICE_UNAVAILABLE, message: '登录暂不可用，请稍后重试' },
   INTERNAL_SERVER_ERROR: { status: HttpStatus.INTERNAL_SERVER_ERROR, message: 'Internal Server Error' },

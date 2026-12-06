@@ -1,5 +1,5 @@
 import { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios'
-import type { KnowledgeBase, MarkdownContentResponse } from '@ai-knowledge-hub/shared'
+import type { DocumentTask, KnowledgeBase, MarkdownContentResponse } from '@ai-knowledge-hub/shared'
 import ElementPlus from 'element-plus'
 import { createPinia, disposePinia } from 'pinia'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
@@ -72,6 +72,7 @@ afterEach(() => {
   cleanup?.()
   cleanup = undefined
   http.defaults.adapter = originalAdapter
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -241,5 +242,63 @@ describe('Document workspace', () => {
     expect(view.findAll('button').map(control => control.text())).not.toContain('删除文档')
     await button(view, '原文').trigger('click')
     expect(view.get('textarea').element.readOnly).toBe(true)
+  })
+
+  it('shows the queued document and reads its task once while processing is unavailable', async () => {
+    const task: DocumentTask = {
+      id: 'index-task', type: 'reindex_document', resourceId: entry.id, resourceVersion: 1, status: 'queued',
+      errorCode: null, processingAvailable: false, createdAt: date, updatedAt: date,
+    }
+    const readTask = vi.fn()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { view, router } = await open(listPath, async config => {
+      const document = { ...entry, indexingAvailable: false, taskId: task.id }
+      if (config.url === listApi) return reply(config, { items: [document], nextCursor: null })
+      if (config.url === contentApi) return reply(config, document)
+      expect(config.url).toBe('/tasks/index-task')
+      readTask()
+      return reply(config, task)
+    })
+    expect(view.text()).toContain('待索引')
+    expect(view.text()).toContain('后台索引将在后续模块接入。')
+    expect(readTask).not.toHaveBeenCalled()
+    await router.push(editorPath)
+    await flushPromises()
+    expect(view.text()).toContain('待索引')
+    expect(view.text()).toContain('后台索引将在后续模块接入。')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(readTask).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses the real task and document status, then aborts a pending task refresh on navigation', async () => {
+    const next = deferred()
+    let requests = 0
+    let signal: InternalAxiosRequestConfig['signal']
+    const task: DocumentTask = {
+      id: 'index-task', type: 'reindex_document', resourceId: entry.id, resourceVersion: 1, status: 'running',
+      errorCode: null, processingAvailable: true, createdAt: date, updatedAt: date,
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { view, router } = await open(editorPath, async config => {
+      if (config.url === contentApi) return reply(config, { ...entry, indexingAvailable: true, taskId: task.id })
+      if (config.url === '/documents/entry') return reply(config, { ...entry, status: 'processing' })
+      if (config.url === '/tasks/index-task') {
+        if (++requests > 1) {
+          signal = config.signal
+          await next.promise
+        }
+        return reply(config, task)
+      }
+      return reply(config, { items: [], nextCursor: null })
+    })
+    expect(view.text()).toContain('索引中')
+    expect(requests).toBe(1)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(requests).toBe(2)
+    expect(signal?.aborted).toBe(false)
+    await router.push(listPath)
+    expect(signal?.aborted).toBe(true)
+    next.resolve()
+    await flushPromises()
   })
 })

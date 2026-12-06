@@ -132,6 +132,10 @@ export function resolveAppEnv(workspaceEnv: NodeJS.Dict<string>, processEnv: Nod
   const appKeys = readAppKeys(values.APP_KEYS, nodeEnv);
   const sessionCsrfKey = readAuthKey(values.SESSION_CSRF_SECRET, nodeEnv);
   const loginRateLimitKey = readAuthKey(values.LOGIN_RATE_LIMIT_SECRET, nodeEnv);
+  const documentQueue = values.DOCUMENT_QUEUE_ENABLED?.trim();
+  if (documentQueue && documentQueue !== 'true' && documentQueue !== 'false') {
+    throw new Error('DOCUMENT_QUEUE_ENABLED must be true or false.');
+  }
   if (sessionCsrfKey && loginRateLimitKey?.equals(sessionCsrfKey)) {
     throw new Error('LOGIN_RATE_LIMIT_SECRET must be independent of SESSION_CSRF_SECRET.');
   }
@@ -143,6 +147,7 @@ export function resolveAppEnv(workspaceEnv: NodeJS.Dict<string>, processEnv: Nod
     appOrigin: readOrigin(values.APP_ORIGIN, nodeEnv),
     databaseUrl: values.DATABASE_URL?.trim() || undefined,
     redisUrl: readRedisUrl(values.REDIS_URL, nodeEnv),
+    documentQueueEnabled: nodeEnv !== 'test' && documentQueue === 'true',
     sessionCsrfKey,
     loginRateLimitKey,
     sessionTtlSeconds: readPositiveInteger(values.SESSION_TTL_SECONDS, 'SESSION_TTL_SECONDS', 604_800, 2_592_000),

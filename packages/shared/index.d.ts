@@ -33,6 +33,20 @@ export interface KnowledgeBaseListResponse {
 export type DocumentSourceType = 'upload' | 'markdown_editor';
 export type DocumentStatus = 'pending_upload' | 'queued' | 'processing' | 'ready' | 'failed';
 export type AsyncTaskStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'superseded';
+export type DocumentTaskType = 'parse_document' | 'embed_document' | 'reindex_document' | 'summarize_document' | 'cleanup_document';
+export type DocumentTaskError = 'DOCUMENT_TASK_FAILED' | 'DOCUMENT_DISPATCH_FAILED' | 'DOCUMENT_JOB_LOST';
+
+export interface DocumentTask {
+  id: string;
+  type: DocumentTaskType;
+  resourceId: string;
+  resourceVersion: number;
+  status: AsyncTaskStatus;
+  errorCode: DocumentTaskError | null;
+  processingAvailable: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface DocumentMetadata {
   id: string;
@@ -45,6 +59,7 @@ export interface DocumentMetadata {
   indexedVersion: number | null;
   status: DocumentStatus;
   errorCode: string | null;
+  indexingAvailable?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -62,6 +77,7 @@ export interface DocumentListResponse {
 
 export interface MarkdownContentResponse extends DocumentMetadata {
   content: string;
+  taskId?: string | null;
 }
 
 export interface CreateMarkdownDocumentRequest {

@@ -1,5 +1,5 @@
 import type {
-  CreateMarkdownDocumentRequest, DocumentListQuery, DocumentListResponse, MarkdownContentResponse,
+  CreateMarkdownDocumentRequest, DocumentListQuery, DocumentListResponse, DocumentMetadata, DocumentTask, MarkdownContentResponse,
   MarkdownWriteResponse, SaveMarkdownDocumentRequest,
 } from '@ai-knowledge-hub/shared'
 import { http } from '@/api/http'
@@ -25,6 +25,16 @@ export async function createMarkdown(baseId: string, input: CreateMarkdownDocume
 
 export async function getMarkdown(id: string, signal: AbortSignal) {
   const response = await http.get<ApiResponse<MarkdownContentResponse>>(`${documentPath(id)}/content`, { signal })
+  return response.data.data
+}
+
+export async function getDocument(id: string, signal: AbortSignal) {
+  const response = await http.get<ApiResponse<DocumentMetadata>>(documentPath(id), { signal })
+  return response.data.data
+}
+
+export async function getDocumentTask(id: string, signal: AbortSignal) {
+  const response = await http.get<ApiResponse<DocumentTask>>(`/tasks/${encodeURIComponent(id)}`, { signal })
   return response.data.data
 }
 

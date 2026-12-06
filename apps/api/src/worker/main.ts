@@ -1,4 +1,8 @@
 import { LoggerFactory } from '@midwayjs/logger';
+import { documentHandlers } from '../infrastructure/document-queue/handlers.js';
+import { createPrismaClient } from '../infrastructure/database/prisma.factory.js';
+import { ProcessPrismaClient } from '../infrastructure/database/prisma-client.js';
+import { queuePrefix, startDocumentQueue } from './document-runtime.js';
 import { initializeWorkerPrisma, WorkerRuntime } from './runtime.js';
 
 async function main(): Promise<void> {
@@ -42,8 +46,21 @@ async function main(): Promise<void> {
       return;
     }
 
+    const { nodeEnv, databaseUrl, redisUrl, documentQueueEnabled } = appEnv;
+    if (!documentQueueEnabled || !documentHandlers.size || nodeEnv === 'test') {
+      logger.info('Document queue is inactive. Enable it after registering real handlers.');
+      await stop('inactive');
+      return;
+    }
+    if (!databaseUrl || !redisUrl) throw new Error('Document queue configuration is incomplete.');
+
     logger.info('Worker starting (%s).', appEnv.nodeEnv);
-    runtime = new WorkerRuntime(registerCleanup => initializeWorkerPrisma(registerCleanup, appEnv.databaseUrl));
+    runtime = new WorkerRuntime(register => {
+      const prisma = new ProcessPrismaClient(options => createPrismaClient({ ...options, pool: { query_timeout: 5_000 } }));
+      initializeWorkerPrisma(register, databaseUrl, prisma);
+      startDocumentQueue(register, prisma.client, { redisUrl, prefix: queuePrefix(nodeEnv) }, documentHandlers,
+        message => logger.warn('%s', message));
+    });
     await runtime.start();
     if (!stopping) {
       logger.info('Worker initialized.');

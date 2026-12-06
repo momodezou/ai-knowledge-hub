@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'mocha';
+import type { DatabaseClient } from '../../src/infrastructure/database/prisma.types.js';
+import { startDocumentQueue } from '../../src/worker/document-runtime.js';
 import { WorkerRuntime } from '../../src/worker/runtime.js';
 
 describe('WorkerRuntime', () => {
@@ -18,6 +20,13 @@ describe('WorkerRuntime', () => {
     await runtime.start();
 
     assert.deepEqual(await runtime.stop(), []);
+  });
+
+  it('opens no database or Redis resources without a registered task handler', () => {
+    const inactive = new Proxy({}, { get() { throw new Error('Unexpected resource use'); } });
+    const result = startDocumentQueue(() => { throw new Error('Unexpected cleanup registration'); },
+      inactive as DatabaseClient, { redisUrl: '', prefix: '' }, new Map(), () => {});
+    assert.equal(result, undefined);
   });
 
   it('initializes once and shares shutdown across repeated calls', async () => {

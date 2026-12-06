@@ -1,7 +1,7 @@
 import { ProcessPrismaClient } from '../infrastructure/database/prisma-client.js';
 import { Shutdown, type CleanupHook } from './shutdown.js';
 
-type RegisterCleanup = (name: string, cleanup: CleanupHook) => void;
+export type RegisterCleanup = (name: string, cleanup: CleanupHook) => void;
 type WorkerInitializer = (registerCleanup: RegisterCleanup) => void | Promise<void>;
 
 export function initializeWorkerPrisma(
@@ -26,7 +26,7 @@ export class WorkerRuntime {
       return Promise.reject(new Error('Cannot start a worker after shutdown has been requested.'));
     }
 
-    // Task 4 can provide an initializer that registers each acquired resource before continuing startup.
+    // Each acquired resource registers cleanup before startup continues.
     return (this.starting ??= Promise.resolve().then(() =>
       this.initialize?.((name, cleanup) => this.shutdown.add(name, cleanup)),
     ));

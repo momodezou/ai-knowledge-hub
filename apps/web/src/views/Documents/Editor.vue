@@ -9,6 +9,7 @@ import { getKnowledgeBase } from '@/api/modules/knowledge-bases'
 import { confirmWorkspaceLeave } from '@/layouts/workspace-navigation'
 import MarkdownPreview from './MarkdownPreview.vue'
 import { statusLabel } from './document-status'
+import { useDocumentTask } from './use-document-task'
 
 const props = defineProps<{ knowledgeBaseId: string; documentId: string }>()
 const router = useRouter()
@@ -36,6 +37,11 @@ const dirty = computed(() => !!document.value && !deleted.value && draft.value !
 const readOnly = computed(() => archived.value || document.value?.sourceType !== 'markdown_editor')
 const busy = computed(() => saving.value || deleting.value)
 const listRoute = { name: 'documents', params: { knowledgeBaseId: props.knowledgeBaseId } }
+const task = useDocumentTask(() => deleted.value ? undefined : document.value, entry => {
+  if (document.value?.id === entry.id && document.value.contentVersion === entry.contentVersion) {
+    document.value = { ...document.value, status: entry.status, indexedVersion: entry.indexedVersion, errorCode: entry.errorCode }
+  }
+})
 
 function message(error: unknown, fallback: string) {
   return error instanceof HttpError ? error.message : fallback
@@ -56,7 +62,12 @@ async function load() {
     if (page.signal.aborted) return
     base.value = library
     archived.value = !!library.archivedAt
-    document.value = entry
+    const navigation = router.options.history.state
+    document.value = {
+      ...entry,
+      taskId: entry.taskId ?? (navigation.documentId === entry.id && navigation.contentVersion === entry.contentVersion &&
+        typeof navigation.documentTaskId === 'string' ? navigation.documentTaskId : undefined),
+    }
     draft.value = entry.content
     if (readOnly.value) mode.value = 'preview'
   } catch (error) {
@@ -182,7 +193,8 @@ void load()
           <p class="document-meta">版本 {{ document.contentVersion }} · {{ statusLabel[document.status] }}
             <span v-if="archived"> · 知识库已归档，只读</span>
           </p>
-          <p v-if="document.status === 'queued'" class="document-meta">后台索引将在后续模块接入。</p>
+          <p v-if="document.status === 'queued' && !document.indexingAvailable" class="document-meta">后台索引将在后续模块接入。</p>
+          <p v-if="task?.status === 'failed'" class="document-error" role="status">索引任务失败，正文仍可查看和编辑。</p>
         </div>
         <div v-if="!archived" class="document-actions">
           <el-button :disabled="busy" @click="deleteError = ''; showDelete = true">删除文档</el-button>

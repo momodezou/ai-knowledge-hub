@@ -147,6 +147,28 @@ Task 5.2R-Fix 增加 pg 本地协议替身测试，验证挂起查询后的连�
 3. 两个标签页同时打开同一版本，先保存其中一个，再保存另一个。确认第二个保留草稿并提示冲突。编辑后通过面包屑离开，确认可取消离开并继续编辑。
 4. 取消一次删除，再确认删除，检查列表和计数更新。归档知识库后从「已归档」进入，确认历史文档可读。使用独立浏览器会话登录第二个测试账号，确认无法通过直达链接打开第一个账号的文档。
 
+## Task 8 BullMQ 与 Outbox Dispatcher
+
+- 普通 `pnpm test` 使用隔离替身覆盖有界领取、同 ID 恢复、投递重试、确认丢失和死信对账。Redis 查询失败与确认 Job 缺失分别验证。执行侧验证终态、过时资源、重复执行、过期令牌与保存失败重试。关停测试验证停止领取并排空已经开始的投递。
+- 任务查询通过真实 HTTP 路由验证 Session 和双用户归属，覆盖软删除后 `404`。Web 验证真实状态、任务刷新和离开时取消。
+- 独立验收入口支持 `--dry-run` 离线核对开发目标与隔离范围。获授权后，`--development` 使用专属队列和测试资源。 [执行说明](DEPLOYMENT.md#文档队列与验收)
+- 2026-12-06 根目录回归通过 API 270 项和 Web 55 项。API、Worker、Web 与独立验收入口 TypeScript 检查、根目录生产构建和冻结锁文件离线安装通过。 [开发日志](../logs/daily/2026-12-06.md#task-8-bullmq-与-outbox-dispatcher)
+- 编译后的 Worker 在默认门禁下正常退出。使用临时内存 PostgreSQL（PGlite）验证实际领取、租约恢复、投递确认恢复、执行令牌保护、过时任务收尾及缺失 Job 对账 SQL。
+
+### Task 8 开发环境集成验收
+
+- 2026-12-06 验证 Neon Development pooled/direct 和 3 条迁移校验值，确认开发 Upstash TCP TLS `PING` 及 BullMQ 6.7.12 的真实 Queue 与 Worker 兼容性。未执行迁移。隔离处理器首轮主动报错，真实队列重试后完成。使用同一 Outbox ID 重复提交，验证仅执行两次，分别对应首次失败和一次重试。两次执行持有不同令牌，最终任务 `succeeded`、Outbox `published`、执行与投递租约清空，测试文档 `indexedVersion` 为空。
+- 根 `pnpm dev` 启动 API 和 Web，健康接口和 Vite 代理返回 `200`。代理上的任务 API 返回测试文档持久化的 `queued`、`succeeded` 和 `processingAvailable=false`。独立 Worker 命令验证默认门禁退出。文档页面补充回归后定向测试 7 项通过，覆盖列表及编辑器显示待索引，编辑器查询一次后停止轮询。
+- 先关停测试 Dispatcher 和 Worker，再清理。用户、Session、知识库、文档、Markdown 版本、任务、Outbox 和专属 Redis 队列键残留均为 0。快照核对已有 2 篇文档、5 个任务和 5 条 `pending` 事件一致。 [本轮验收记录](../logs/daily/2026-12-06.md#task-8-真实集成验收)
+
+### Task 8 浏览器人工验收
+
+2026-12-06 用户确认浏览器人工验收全部通过。Task 8 阶段验收完成，沿用 API 270 项、Web 55 项全量测试、文档页 7 项定向测试、TypeScript 检查、生产构建及真实 BullMQ 集成结果。原有业务数据保持不变，测试资源零残留。 [最终交付记录](../logs/daily/2026-12-06.md#task-8-最终交付)
+
+1. 通过根目录 `pnpm dev` 启动 API 和 Web，打开 `http://localhost:5173/app`，使用自己的开发账号进入已有待索引 Markdown 文档所在的知识库。
+2. 核对文档列表和编辑器均显示「待索引」及「后台索引将在后续模块接入」。无需新建或保存文档。
+3. 在开发者工具 Network 中按 `/api/v1/tasks/` 筛选，从列表打开编辑器。已有任务时应查询一次，响应包含 `status: queued` 和 `processingAvailable: false`。等待至少 15 秒，确认无后续轮询，再返回列表。
+
 ## 验收标准
 
 - Day 1 检查根文件、工作区匹配规则、Node.js 版本声明、文档链接、Git 忽略规则和设计一致性。应用接入后运行 `pnpm typecheck`、`pnpm lint`、`pnpm test` 和 `pnpm build`，云环境验收运行 `pnpm check:infra`。各入口接入阶段见 [15 天开发计划](DEVELOPMENT_PLAN.md)。

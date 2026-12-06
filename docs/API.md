@@ -47,11 +47,11 @@
 | 标签 | `GET/POST /tags`, `PATCH/DELETE /tags/{id}`, `PUT /documents/{id}/tags` | 标签管理与替换文档的标签集合 |
 | 摘要 | `GET/POST /documents/{id}/summary` | 读取当前版本摘要或排队生成 |
 | 对话与 RAG | `GET/POST /knowledge-bases/{id}/conversations`, `GET/PATCH/DELETE /conversations/{id}`, `GET /conversations/{id}/messages`, `POST /conversations/{id}/messages/stream` | 管理对话、查询持久化消息和实时接收问答 SSE |
-| 异步任务 | `GET /tasks/{id}` | 查询文档类任务的 `queued`、`running`、`succeeded`、`failed` 或 `superseded`。成功时包含结果资源位置 |
+| 异步任务 | `GET /tasks/{id}` | 查询自己文档任务的类型、版本、状态和公开错误码 |
 | 统计 | `GET /stats/overview`, `GET /stats/activity` | 当前用户汇总与指定日期范围内的趋势 |
 | 管理端 | `GET /admin/users`, `PATCH /admin/users/{id}`, `GET /admin/stats`, `GET /admin/tasks`, `GET /admin/audit-logs` | 权限校验后提供账号管理、系统汇总、失败任务和审计 |
 
-文档解析、文档 Embedding、重新索引和 AI 文档总结计划使用 BullMQ。Task 7 的 Markdown 写入已记录任务 ID 与待投递事件。队列投递、任务查询，以及使用 OSS 短时签名 URL 的上传与下载由后续阶段接入。
+文档解析、文档 Embedding、重新索引和 AI 文档总结使用 BullMQ 基础设施。Task 7 的 Markdown 写入已记录任务 ID 与待投递事件。Task 8 提供任务查询和队列框架，真实索引处理器接入前，已有事件继续处于 `pending`。使用 OSS 短时签名 URL 的上传与下载由后续阶段接入。
 
 `GET /health/ready` 在 PostgreSQL 和登录 Redis 均可用时返回 `200` 和 `data.status: "ready"`。任一依赖失败或达到探测截止时间时返回 `503` 和 `data.status: "not ready"`。下一次请求可以发起新探测。两种响应均包含 `requestId` 和 `Cache-Control: no-store`，响应不暴露依赖连接信息。
 
@@ -140,7 +140,13 @@
 - 归档知识库允许读取，创建、保存和删除返回 `409 KNOWLEDGE_BASE_ARCHIVED`。保存版本不匹配返回 `409 DOCUMENT_VERSION_CONFLICT`，客户端保留草稿并由用户处理。当前正文不可用返回 `409 DOCUMENT_CONTENT_UNAVAILABLE`。
 - 无效 UUID、游标、JSON 或字段返回 `400 VALIDATION_ERROR`。正文或 JSON 超限返回 `413 PAYLOAD_TOO_LARGE`，不受支持的媒体类型、字符集或压缩编码返回 `415 UNSUPPORTED_MEDIA_TYPE`。
 
-创建和保存把文档当前版本、该版本正文、`queued` 的 `reindex_document` 任务及 `pending` Outbox 事件在一个事务中提交。成功后正文立即可读。Task 8 后续接管待投递事件。上传、重试、任务查询和索引发布接口随各阶段接入。 [数据库设计](DATABASE.md#task-7-文档与-markdown-迁移)
+创建和保存把文档当前版本、该版本正文、`queued` 的 `reindex_document` 任务及 `pending` Outbox 事件在一个事务中提交。成功后正文立即可读。文档元数据中的 `indexingAvailable` 表示当前部署是否配置了真实索引处理器并开启队列。正文响应中的 `taskId` 对应当前版本的最新重新索引任务，可以为 `null`。上传、主动重试和索引发布在后续阶段接入。 [数据库设计](DATABASE.md#task-7-文档与-markdown-迁移)
+
+## 文档任务状态
+
+`GET /tasks/{id}` 使用现有 Cookie Session，返回 `200` 和 `{ data, requestId }`，并设置 `Cache-Control: no-store`。任务、关联文档及知识库均限当前用户，归档知识库仍可查看历史任务。资源不存在、已删除或不属于该用户时返回 `404 TASK_NOT_FOUND`，匿名请求返回 `401 UNAUTHENTICATED`。
+
+`data` 包含 `id`、`type`、`resourceId`、`resourceVersion`、`status`、`errorCode`、`processingAvailable`、`createdAt` 和 `updatedAt`。`processingAvailable` 表示当前部署是否开启该任务类型的处理能力。`errorCode` 的公开值为 `DOCUMENT_TASK_FAILED`、`DOCUMENT_DISPATCH_FAILED`、`DOCUMENT_JOB_LOST` 或 `null`。时间使用 UTC ISO 8601。 [任务生命周期](DATABASE.md#outbox-投递与恢复)
 
 ## RAG 问答 SSE
 

@@ -95,9 +95,10 @@ async function submitCreate() {
     const document = await createMarkdown(props.knowledgeBaseId, { title: name, content: '' }, page.signal)
     if (page.signal.aborted) return
     showCreate.value = false
-    const opened = await router.push({ name: 'document-editor', params: {
-      knowledgeBaseId: props.knowledgeBaseId, documentId: document.id,
-    } }).then(result => !result, () => false)
+    const opened = await router.push({
+      name: 'document-editor', params: { knowledgeBaseId: props.knowledgeBaseId, documentId: document.id },
+      state: { documentId: document.id, contentVersion: document.contentVersion, documentTaskId: document.taskId },
+    }).then(result => !result, () => false)
     if (!opened && !page.signal.aborted) {
       feedback.value = '文档已创建，请从列表打开。'
       void loadBase()
@@ -147,7 +148,9 @@ async function submitCreate() {
               · {{ statusLabel[item.status] }}</span>
           </li>
         </ul>
-        <p v-if="items.some(item => item.status === 'queued')" class="document-meta queue-note">后台索引将在后续模块接入。</p>
+        <p v-if="items.some(item => item.status === 'queued' && !item.indexingAvailable)" class="document-meta queue-note">后台索引将在后续模块接入。</p>
+        <el-button v-if="items.some(item => item.indexingAvailable && ['queued', 'processing'].includes(item.status))"
+          class="load-more" :disabled="listLoading" @click="loadDocuments()">刷新索引状态</el-button>
         <div v-if="listError" class="document-state">
           <p role="alert">{{ listError }}</p><el-button @click="loadDocuments(items.length > 0)">重试列表</el-button>
         </div>
