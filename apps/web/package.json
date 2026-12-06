@@ -11,6 +11,7 @@
     "typecheck": "vue-tsc --build"
   },
   "dependencies": {
+    "@ai-knowledge-hub/shared": "workspace:*",
     "@vue/devtools-api": "8.2.1",
     "axios": "1.21.1",
     "echarts": "6.1.0",

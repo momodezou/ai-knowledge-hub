@@ -30,8 +30,11 @@ function deferResponse() {
   return { promise, resolve }
 }
 
-async function open(path: string, adapter: AxiosAdapter) {
-  http.defaults.adapter = adapter
+async function open(path: string, adapter: AxiosAdapter, library?: AxiosAdapter) {
+  http.defaults.adapter = async config =>
+    config.url === '/knowledge-bases' && config.method === 'get'
+      ? library ? library(config) : reply(config, 200, { data: { items: [], nextCursor: null }, requestId: 'fixture' })
+      : adapter(config)
   const pinia = createPinia()
   const auth = useAuthStore(pinia)
   const router = createAppRouter(pinia, createMemoryHistory())
@@ -102,7 +105,7 @@ describe('Authentication routes and forms', () => {
     expect(form.attributes('aria-busy')).toBe('false')
     expect(submit.element.disabled).toBe(false)
     expect(router.currentRoute.value.fullPath).toBe(target)
-    expect(wrapper.get('main h1').text()).toBe('欢迎使用 AI Knowledge Hub')
+    expect(wrapper.get('main h1').text()).toBe('知识库')
     expect(wrapper.get('header').text()).toContain(user.email)
     await wrapper.get('header button').trigger('click')
     await flushPromises()
@@ -125,7 +128,7 @@ describe('Authentication routes and forms', () => {
     expect(wrapper.get('h1').text()).toBe('认证服务暂不可用')
     await wrapper.get('button').trigger('click')
     await flushPromises()
-    expect(wrapper.get('main h1').text()).toBe('欢迎使用 AI Knowledge Hub')
+    expect(wrapper.get('main h1').text()).toBe('知识库')
     expect(adapter).toHaveBeenCalledTimes(2)
   })
 
@@ -340,5 +343,47 @@ describe('Authentication routes and forms', () => {
     } finally {
       peer.close()
     }
+  })
+
+  it('resets workspace data when the authenticated user changes and discards a late list response', async () => {
+    const delayed = deferResponse()
+    const otherUser = { ...user, id: 'other-user', email: 'other@example.invalid' }
+    const date = '2026-12-05T08:00:00.000Z'
+    const library = (name: string) => ({
+      data: { items: [{ id: name, name, description: null, archivedAt: null, createdAt: date, updatedAt: date }], nextCursor: null },
+      requestId: 'fixture',
+    })
+    let reads = 0
+    const { auth, wrapper } = await open('/app', async config => {
+      if (config.url === '/auth/login') return reply(config, 200, { ...session, data: { ...session.data, user: otherUser } })
+      if (config.url === '/auth/logout') return reply(config, 204)
+      expect(config.url).toBe('/auth/me')
+      return reply(config, 200, session)
+    }, async config => {
+      reads += 1
+      if (reads === 1) return reply(config, 200, library('Alice private'))
+      if (reads === 2) {
+        await delayed.promise
+        return reply(config, 200, library('Alice late response'))
+      }
+      return reply(config, 200, library('Bob private'))
+    })
+    expect(wrapper.text()).toContain('Alice private')
+    await wrapper.get('input[type="search"]').setValue('迟到查询')
+    await wrapper.get('form[role="search"]').trigger('submit')
+    await flushPromises()
+    expect(reads).toBe(2)
+
+    await auth.login(otherUser.email, 'fixture-password')
+    await flushPromises()
+    delayed.resolve()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Bob private')
+    expect(wrapper.text()).not.toContain('Alice')
+    expect((wrapper.get('input[type="search"]').element as HTMLInputElement).value).toBe('')
+
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Bob private')
   })
 })

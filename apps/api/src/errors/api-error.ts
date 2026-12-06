@@ -9,12 +9,16 @@ const apiErrors = {
   PAYLOAD_TOO_LARGE: { status: HttpStatus.PAYLOAD_TOO_LARGE, message: '请求体过大' },
   UNSUPPORTED_MEDIA_TYPE: { status: HttpStatus.UNSUPPORTED_MEDIA_TYPE, message: '不支持的请求媒体类型' },
   EMAIL_ALREADY_REGISTERED: { status: HttpStatus.CONFLICT, message: '邮箱已被注册' },
+  KNOWLEDGE_BASE_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '知识库不存在' },
+  KNOWLEDGE_BASE_ARCHIVED: { status: HttpStatus.CONFLICT, message: '已归档的知识库无法编辑' },
   RATE_LIMITED: { status: HttpStatus.TOO_MANY_REQUESTS, message: '请稍后重试' },
   RATE_LIMITER_UNAVAILABLE: { status: HttpStatus.SERVICE_UNAVAILABLE, message: '登录暂不可用，请稍后重试' },
   INTERNAL_SERVER_ERROR: { status: HttpStatus.INTERNAL_SERVER_ERROR, message: 'Internal Server Error' },
 } as const;
 
-const detailFields = ['body', 'email', 'password'] as const;
+const detailFields = [
+  'body', 'email', 'password', 'id', 'name', 'description', 'archive', 'query', 'search', 'status', 'cursor', 'limit',
+] as const;
 const detailReasons = [
   'required', 'invalid_type', 'invalid_format', 'too_short', 'too_long', 'local_part_too_long', 'unexpected_fields',
   'weak_password', 'unexpected_body',

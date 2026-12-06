@@ -35,17 +35,29 @@ async function logout() {
         </div>
       </div>
     </el-header>
-    <el-main class="content frame">
-      <p v-if="logoutError" class="logout-error" role="alert">{{ logoutError }}</p>
-      <RouterView />
-    </el-main>
+    <div class="workspace frame">
+      <aside class="sidebar">
+        <nav aria-label="工作区">
+          <RouterLink class="library-link" :to="{ name: 'home' }">
+            <span class="nav-icon" aria-hidden="true"></span>
+            知识库
+          </RouterLink>
+        </nav>
+      </aside>
+      <el-main class="content">
+        <p v-if="logoutError" class="logout-error" role="alert">{{ logoutError }}</p>
+        <RouterView v-slot="{ Component }">
+          <component :is="Component" :key="auth.user?.id" />
+        </RouterView>
+      </el-main>
+    </div>
   </el-container>
 </template>
 
 <style scoped lang="scss">
 .shell {
   min-height: 100vh;
-  background: #f7f8f2;
+  background: #f7f8f4;
 }
 
 .frame {
@@ -91,7 +103,47 @@ async function logout() {
 }
 
 .content {
-  padding-block: clamp(2.5rem, 7vw, 5.75rem);
+  min-width: 0;
+  padding: 0 0 3rem;
+}
+
+.workspace {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 10rem minmax(0, 1fr);
+  gap: clamp(1.5rem, 4vw, 3.5rem);
+  padding-block-start: clamp(1.5rem, 4vw, 3rem);
+}
+
+.library-link {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: 8px;
+  background: #e4eee4;
+  color: #214934;
+  font-size: 0.94rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.nav-icon {
+  width: 15px;
+  height: 17px;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+  background: linear-gradient(90deg, transparent 3px, currentColor 3px 4px, transparent 4px);
+}
+
+@media (max-width: 680px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 1.3rem;
+  }
+
+  .library-link { width: fit-content; }
 }
 
 @media (max-width: 520px) {

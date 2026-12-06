@@ -168,6 +168,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@ai-knowledge-hub/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       '@midwayjs/bootstrap':
         specifier: 4.2.7
         version: 4.2.7
@@ -232,6 +235,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@ai-knowledge-hub/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       '@vue/devtools-api':
         specifier: 8.2.1
         version: 8.2.1
@@ -290,6 +296,8 @@ importers:
       vue-tsc:
         specifier: 3.3.14
         version: 3.3.14(typescript@6.0.3)
+
+  packages/shared: {}
 
 packages:
 

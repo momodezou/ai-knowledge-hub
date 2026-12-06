@@ -94,6 +94,31 @@
 - 新窗口的临时键通过 `SET NX PX` 在创建时取得 TTL，校验后发布。Redis 提供 Lua ACL 函数时预检本次写入和清理权限。函数缺失时依靠命令自身的权限检查，任一步失败返回 `503 RATE_LIMITER_UNAVAILABLE`。已成功计入的 IP 尝试按原窗口过期。计数更新保留原 TTL，遗留的无 TTL 计数器从修复时起补设一个完整窗口。账号按 epoch 和单次预占标识释放，重复释放不影响其他尝试。 [计数窗口设计](../logs/decisions/0009-upstash-lua-counter-compatibility.md)
 - 开发时 Vite 转发同源 `/api/v1` 请求并保留浏览器 `Origin`。生产从同一 HTTPS 源提供 Web 和 `/api/`，API 置于反代后。客户端在退出或收到会话失效响应时清除内存中的 CSRF Token，可通过 `/auth/me` 重新取得当前 Token。
 
+## 知识库管理
+
+知识库接口均位于 `/api/v1/knowledge-bases`，需要有效 Cookie Session。所有查询与写入均按会话用户的 ID 限定归属。写请求需精确匹配 `Origin`，携带当前会话的 `X-CSRF-Token`，并使用 `application/json`。
+
+| 接口 | 参数 | 成功响应 |
+| --- | --- | --- |
+| `GET /knowledge-bases` | 见下方列表参数 | `200`，`data: { items: KnowledgeBase[], nextCursor: string \| null }` |
+| `POST /knowledge-bases` | `{ name, description? }` | `201`，`data: KnowledgeBase` |
+| `GET /knowledge-bases/{id}` | UUID | `200`，`data: KnowledgeBase`，允许详情中查看归档记录 |
+| `PATCH /knowledge-bases/{id}` | UUID，编辑字段或仅 `{ "archive": true }` | `200`，`data: KnowledgeBase` |
+
+成功响应沿用 `{ data, requestId }`，并设置 `Cache-Control: no-store`。`KnowledgeBase` 包含 `id`、`name`、`description`、`archivedAt`、`createdAt` 和 `updatedAt`。简介可为 `null`。时间使用 UTC ISO 8601 字符串，未归档时 `archivedAt` 为 `null`。
+
+| 列表参数 | 规则 |
+| --- | --- |
+| `search` | 可选，去除首尾空白，最多 100 个 Unicode 码点。按名称大小写不敏感的字面子串搜索，空字符串表示不筛选 |
+| `status` | `active` 或 `archived`，默认 `active` |
+| `limit` | 1–100 的十进制整数，默认 20 |
+| `cursor` | 可选，从上一页的 `nextCursor` 原样传入。按 `updatedAt DESC, id DESC` 定位，使用相同的搜索和归档筛选。末页返回 `null`，修改筛选后从第一页开始 |
+
+创建和编辑的名称在去除首尾空白后为 1–100 个 Unicode 码点，允许同名。简介在去除首尾空白后最多 500 个码点，空白简介按 `null` 保存。编辑可传入 `name`、`description` 或两者，未传入的字段保留原值。归档只能单独提交 `{ "archive": true }`。第一次归档写入时间，重复归档保留原归档和更新时间。已归档资源可以查看，编辑返回 `409 KNOWLEDGE_BASE_ARCHIVED`。列表按实时数据分页，分页期间更新记录可能改变其位置。
+
+- 缺少或无效会话返回 `401 UNAUTHENTICATED`。写请求的来源或 CSRF 校验失败返回 `403 INVALID_ORIGIN` 或 `403 INVALID_CSRF_TOKEN`。
+- 资源不存在或不属于当前用户时统一返回 `404 KNOWLEDGE_BASE_NOT_FOUND`。格式错误的 UUID、游标或参数、重复查询参数、未知字段和无效状态转换请求返回 `400 VALIDATION_ERROR`。非 JSON 媒体类型返回 `415 UNSUPPORTED_MEDIA_TYPE`。请求字段不接受 `ownerId`、`archivedAt` 等服务端字段。
+
 ## Markdown 编辑
 
 - `POST /knowledge-bases/{id}/documents/markdown` 接收 `title`、`content`，创建版本 `1` 并记录待投递的索引任务，返回 `201`，`data` 含文档 ID、`contentVersion`、文档状态及 `taskId`。

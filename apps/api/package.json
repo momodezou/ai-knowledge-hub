@@ -27,6 +27,7 @@
     "prisma:format": "prisma format --config prisma.config.ts"
   },
   "dependencies": {
+    "@ai-knowledge-hub/shared": "workspace:*",
     "@midwayjs/bootstrap": "4.2.7",
     "@midwayjs/core": "4.2.7",
     "@midwayjs/koa": "4.2.7",

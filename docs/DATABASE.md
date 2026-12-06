@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `users` | `id`, `email`, `password_hash`, `role`, `status`, `created_at`, `updated_at` | 规范化邮箱唯一，角色为 `user` 或 `admin`，账号状态为 `active` 或 `disabled` |
 | `sessions` | `id`, `user_id`, `token_hash`, `created_at`, `expires_at`, `revoked_at` | 会话属于用户。`token_hash` 唯一，配合用户和过期时间索引。原始令牌仅由 Cookie 携带 |
-| `knowledge_bases` | `id`, `owner_id`, `name`, `description`, `archived_at`, `created_at`, `updated_at` | 属于用户。按 `owner_id` 和更新时间索引 |
+| `knowledge_bases` | `id`, `owner_id`, `name`, `description`, `archived_at`, `created_at`, `updated_at` | `owner_id` 关联用户。组合索引为 `(owner_id, updated_at DESC, id DESC)`，支持稳定分页 |
 | `documents` | `id`, `knowledge_base_id`, `owner_id`, `source_type`, `object_key`, `file_name`, `mime_type`, `size_bytes`, `content_version`, `indexed_version`, `status`, `error_code`, `deleted_at`, `created_at`, `updated_at` | `source_type` 为 `upload` 或 `markdown_editor`。上传原件对象键唯一，在线创建可为空。`indexed_version` 为空或不大于 `content_version`。所属知识库与文档的 `owner_id` 一致 |
 | `document_markdown_versions` | `document_id`, `content_version`, `content`, `created_at` | 复合主键 `(document_id, content_version)`。在线创建或编辑在保存时写入当前版本，上传 Markdown 的首版文本由解析任务写入。文本与索引分开存储 |
 | `document_chunks` | `id`, `document_id`, `content_version`, `position`, `content`, `page_number`, `token_count`, `embedding`, `embedding_model` | 属于文档，`(document_id, content_version, position)` 唯一。检索时限制文档归属、状态与当前版本 |
@@ -29,6 +29,12 @@
 - 任务状态为 `queued`、`running`、`succeeded`、`failed` 或 `superseded`。Outbox 单独记录投递状态。Worker 按任务 ID、资源版本和执行租约更新，过时索引任务只将自身标为 `superseded`。
 - 所有用户查询在 Service 层以当前用户限定数据范围。跨表数据结合外键和复合约束防止错误关联。管理访问验证角色并写入审计记录。
 - RAG 在查询内限定当前用户、指定知识库、未归档且未删除的可用资源，并同时要求 `documents.status = 'ready'`、`documents.indexed_version = documents.content_version` 和 `document_chunks.content_version = documents.content_version`。引用访问同样校验归属。
+
+## Task 6 知识库迁移
+
+`knowledge_bases` 使用 UUID 主键，`owner_id` 引用 `users.id`，删除用户时由外键限制，主键更新时级联。Prisma 在创建时生成 UUID，API 将时间序列化为 UTC。`created_at` 和 `archived_at` 使用 `timestamptz(6)`，分页使用的 `updated_at` 固定为 `timestamptz(3)`，与 JavaScript 日期和游标的毫秒精度一致。名称为 `varchar(100)`，简介为可空的 `varchar(500)`。归档通过第一次填充 `archived_at` 保留历史记录。
+
+迁移 `20261205000000_add_knowledge_bases` 从基线和当前 Prisma 模型离线生成。SQL 在一个事务内创建该表、组合索引和归属外键。2026-12-05 经授权在 Neon development 核对 pooled、direct 和历史后，使用现有 Prisma 配置执行 `migrate deploy`。迁移状态为最新，新表、约束和索引已核验，`users` 与 `sessions` 的列、约束及索引与迁移前一致。生产迁移沿用独立发布流程。 [迁移 SQL](../apps/api/prisma/migrations/20261205000000_add_knowledge_bases/migration.sql)
 
 ## Markdown 版本与索引发布
 
