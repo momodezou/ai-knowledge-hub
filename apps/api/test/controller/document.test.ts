@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, it } from 'mocha';
 import { appEnv } from '../../src/config/env.js';
 import type { Document, KnowledgeBase } from '../../src/generated/prisma/client.js';
 import { PrismaProvider } from '../../src/infrastructure/database/prisma.provider.js';
+import { readEmbeddingConfig } from '../../src/infrastructure/embedding/config.js';
+import { SemanticSearchService, type SemanticSearchInput } from '../../src/service/semantic-search.service.js';
 import { createCsrfToken, createSessionToken, sessionTokenHash } from '../../src/utils/session-token.js';
 import { sendChunkedRequest } from '../http-chunks.js';
 import { getApp } from '../setup.js';
@@ -47,6 +49,7 @@ function database(alice: Account, bob: Account) {
   const sessions = new Map([alice, bob].map(owner => [sessionTokenHash(owner.token), owner.session]));
   let data = { documents: [] as Document[], versions: [] as Version[], tasks: [] as Task[], events: [] as Event[] };
   let failure: 'version' | 'task' | 'outbox' | undefined;
+  let chunkSchema = true;
   let previous = Promise.resolve();
   let nextId = 10;
 
@@ -76,7 +79,7 @@ function database(alice: Account, bob: Account) {
     }
 
     return {
-      async $queryRaw(sql: TemplateStringsArray, id: string, ownerId: string) {
+      async $queryRaw(sql: TemplateStringsArray, id = '', ownerId = '', baseId = '') {
         const statement = sql.join('?');
         if (statement.includes('FOR SHARE')) {
           assert.ok(inTransaction);
@@ -86,6 +89,13 @@ function database(alice: Account, bob: Account) {
           locked = `${ownerId}:${id}`;
           return [{ archivedAt: base.archivedAt }];
         }
+        if (statement.includes('FOR NO KEY UPDATE')) {
+          assertLocked(ownerId, baseId);
+          const row = findDocument({ id, ownerId, knowledgeBaseId: baseId, deletedAt: null });
+          return row ? [{ status: row.status, contentVersion: row.contentVersion }] : [];
+        }
+        if (statement.includes('pg_catalog.pg_attribute')) return chunkSchema ? [{ type: 'vector(1024)' }] : [];
+        if (statement.includes('FROM public.document_chunks')) return [];
         assert.match(statement, /v\.document_id = d\.id AND v\.content_version = d\.content_version/);
         assert.match(statement, /d\.owner_id = \?::uuid AND d\.deleted_at IS NULL/);
         const row = findDocument({ id, ownerId, deletedAt: null });
@@ -147,19 +157,38 @@ function database(alice: Account, bob: Account) {
           row.deletedAt = deletedAt;
           return { count: 1 };
         },
+        async update({ where, data: changes }: { where: Scope; data: Partial<Document> }) {
+          const row = findDocument({ ...where, deletedAt: null })!;
+          assertLocked(row.ownerId, row.knowledgeBaseId);
+          Object.assign(row, changes);
+        },
       },
-      documentMarkdownVersion: { async create({ data: version }: { data: Version }) {
-        assert.ok(inTransaction);
-        if (failure === 'version') throw new Error('mock version write failure');
-        store.versions.push(version);
-      } },
-      asyncTask: { async create({ data: input }: { data: Omit<Task, 'id'> }) {
-        assert.ok(inTransaction);
-        if (failure === 'task') throw new Error('mock task write failure');
-        const task = { ...input, id: randomUUID() };
-        store.tasks.push(task);
-        return task;
-      } },
+      documentMarkdownVersion: {
+        async create({ data: version }: { data: Version }) {
+          assert.ok(inTransaction);
+          if (failure === 'version') throw new Error('mock version write failure');
+          store.versions.push(version);
+        },
+        async findUnique({ where: { documentId_contentVersion: scope } }: {
+          where: { documentId_contentVersion: Omit<Version, 'content'> };
+        }) {
+          return store.versions.find(version => version.documentId === scope.documentId && version.contentVersion === scope.contentVersion);
+        },
+      },
+      asyncTask: {
+        async create({ data: input }: { data: Omit<Task, 'id'> }) {
+          assert.ok(inTransaction);
+          if (failure === 'task') throw new Error('mock task write failure');
+          const task = { ...input, id: randomUUID() };
+          store.tasks.push(task);
+          return task;
+        },
+        async findFirst({ where }: { where: Omit<Task, 'id' | 'type' | 'status'> & { type: { in: string[] }; status: { in: string[] } } }) {
+          assert.ok(inTransaction);
+          return store.tasks.find(task => task.ownerId === where.ownerId && task.resourceId === where.resourceId &&
+            task.resourceVersion === where.resourceVersion && where.type.in.includes(task.type) && where.status.in.includes(task.status));
+        },
+      },
       outboxEvent: { async create({ data: input }: { data: Event }) {
         assert.ok(inTransaction);
         if (failure === 'outbox') throw new Error('mock outbox write failure');
@@ -201,6 +230,7 @@ function database(alice: Account, bob: Account) {
     get data() { return data; },
     get base() { return bases.get(fixtureId(1))!; },
     failAt(step?: typeof failure) { failure = step; },
+    useChunkSchema(value: boolean) { chunkSchema = value; },
   };
 }
 
@@ -379,5 +409,80 @@ describe('Markdown document HTTP API (offline Prisma double)', () => {
     });
     assert.equal(chunked.status, 413);
     assert.equal(JSON.parse(chunked.text).error.code, 'PAYLOAD_TOO_LARGE');
+  });
+
+  it('validates and authorizes search requests and reports unavailable configuration without caching', async () => {
+    const endpoint = `${libraryPath(base)}/search`;
+    const query = { query: '计算属性如何缓存？' };
+    const anonymous = await http().post(endpoint).send(query).expect(401);
+    assert.equal(anonymous.headers['cache-control'], 'no-store');
+    await write('post', endpoint).set('Origin', 'https://other.example.invalid').send(query).expect(403);
+    await http().post(endpoint).set('Cookie', cookie(alice)).set('Origin', appEnv.appOrigin).send(query).expect(403);
+    await write('post', endpoint, bob).send(query).expect(404);
+    await write('post', endpoint).type('text').send('q').expect(415);
+    await write('post', endpoint).type('json').send('{').expect(400);
+    for (const body of [{ query: ' ' }, { query: '📚'.repeat(501) }, { ...query, topK: 0 }, { ...query, topK: 21 },
+      { ...query, topK: 1.5 }, { ...query, ownerId: 'ignored' }]) {
+      await write('post', endpoint).send(body).expect(400);
+    }
+    const disabled = await write('post', endpoint).send(query).expect(503);
+    assert.equal(disabled.body.error.code, 'DOCUMENT_INDEX_UNAVAILABLE');
+    assert.equal(disabled.headers['cache-control'], 'no-store');
+    db.base.archivedAt = new Date();
+    assert.equal((await write('post', endpoint).send(query).expect(409)).body.error.code, 'KNOWLEDGE_BASE_ARCHIVED');
+    mockProperty(SemanticSearchService.prototype, 'search', async (ownerId: string, baseId: string,
+      input: SemanticSearchInput, signal: AbortSignal) => {
+      assert.equal(ownerId, alice.session.user.id);
+      assert.equal(baseId, base);
+      assert.deepEqual(input, { query: '📚'.repeat(500), topK: 5 });
+      assert.equal(signal.aborted, false);
+      return { items: [] };
+    });
+    const response = await write('post', endpoint).send({ query: ' ' + '📚'.repeat(500) + ' ' }).expect(200);
+    assert.deepEqual(response.body.data, { items: [] });
+    assert.equal(response.headers['cache-control'], 'no-store');
+  });
+
+  it('retries once under concurrent requests, keeps the current version and rolls back on staging failure', async () => {
+    const { id } = (await create('需要重试', '内容').expect(201)).body.data;
+    const route = `${documentPath(id)}/retry`;
+    const retry = (owner = alice) => write('post', route, owner);
+    await http().post(route).expect(401);
+    await retry().set('Origin', 'https://other.example.invalid').expect(403);
+    await http().post(route).set('Cookie', cookie(alice)).set('Origin', appEnv.appOrigin).expect(403);
+    await retry(bob).expect(404);
+    await retry().expect(503);
+    mockProperty(appEnv, 'documentQueueEnabled', true);
+    mockProperty(appEnv, 'databaseUrl', 'postgresql://offline.invalid');
+    mockProperty(appEnv, 'redisUrl', 'rediss://offline.invalid');
+    mockProperty(appEnv, 'embedding', readEmbeddingConfig({ EMBEDDING_API_KEY: 'offline-fixture-key' }));
+    const active = await retry().expect(202);
+    assert.equal(active.body.data.taskId, db.data.tasks[0].id);
+    db.data.documents[0].status = 'ready';
+    db.data.tasks[0].status = 'succeeded';
+    await retry().expect(409);
+    db.data.documents[0].status = 'failed';
+    db.data.tasks[0].status = 'failed';
+    db.useChunkSchema(false);
+    await retry().expect(503);
+    db.useChunkSchema(true);
+    const original = structuredClone(db.data);
+    db.failAt('outbox');
+    await retry().expect(500);
+    assert.deepEqual(db.data, original);
+    db.failAt();
+    const responses = await Promise.all([retry().expect(202), retry().expect(202)]);
+    assert.equal(responses[0].body.data.taskId, responses[1].body.data.taskId);
+    assert.notEqual(responses[0].body.data.taskId, db.data.tasks[0].id);
+    assert.equal(db.data.documents[0].status, 'queued');
+    assert.equal(db.data.documents[0].contentVersion, 1);
+    assert.equal(db.data.versions.length, 1);
+    assert.equal(db.data.tasks.length, 2);
+    assert.equal(db.data.events.length, 2);
+    db.base.archivedAt = new Date();
+    await retry().expect(409);
+    db.base.archivedAt = null;
+    await write('delete', documentPath(id)).expect(204);
+    await retry().expect(404);
   });
 });

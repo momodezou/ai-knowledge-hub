@@ -19,3 +19,5 @@ Task 5.1D Recovery 再次核实 `pnpm --version` 返回 `NVM4306`。使用工作
 Task 5.2 验证 `pnpm`、`corepack` 和 `npm` 的 NVM 启动入口仍返回 `NVM4306`。通过已批准的 npm 官方注册表下载工作区锁定的独立 pnpm `12.17.0`，按提交的锁文件校验 Windows 构件后安装 `ioredis`。工作区之外的 NVM 信任配置未改动。
 
 [Task 4.1 验证](../daily/day-02.md) · [Task 4.2A 验证](../daily/2026-12-03.md)
+
+2026-12-07 Task 9 执行系统 `pnpm --version` 仍收到 `NVM4306`。本轮使用此前已验证的独立 pnpm 12.17.0。原缓存缺少锁定依赖，恢复后冻结安装和工作区检查通过。问题状态保持 `Open`。 [本轮验证](../daily/2026-12-07.md)

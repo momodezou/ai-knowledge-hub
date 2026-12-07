@@ -39,11 +39,32 @@ MidwayJS API、Worker 与 Prisma 7 的 `prisma.config.ts` 按显式绝对路径�
 
 ## 文档队列与验收
 
-独立入口为 `pnpm --filter @ai-knowledge-hub/api dev:worker`。根 `pnpm dev` 启动 API 和 Web，Worker 单独运行。生产入口为 `start:worker`。默认 `DOCUMENT_QUEUE_ENABLED=false`，并且真实处理器注册表为空。任一门禁未满足时，Worker 退出且保留 `pending` 事件。Task 9 部署真实处理器后再开启配置。Worker 通过现有 `REDIS_URL` 的 TCP TLS 连接使用 `akh-development` 或 `akh-production` 前缀，生产者和消费者分别持有 Redis 客户端。Redis 淘汰策略由部署负责人核对。 [连接与保留策略](TDD.md#bullmq-与-upstash-连接)
+独立入口为 `pnpm --filter @ai-knowledge-hub/api dev:worker`。根 `pnpm dev` 启动 API 和 Web，Worker 单独运行。生产入口为 `start:worker`。默认 `DOCUMENT_QUEUE_ENABLED=false`，保持现有 `pending` 事件等待投递。Worker 通过现有 `REDIS_URL` 的 TCP TLS 连接使用 `akh-development` 或 `akh-production` 前缀，生产者和消费者分别持有 Redis 客户端。Redis 淘汰策略由部署负责人核对。 [连接与保留策略](TDD.md#bullmq-与-upstash-连接)
 
 `pnpm --filter @ai-knowledge-hub/api run test:document-queue:integration --dry-run` 离线验证开发目标与业务队列门禁。获取开发库及开发 Redis 写入授权后，启动根目录 `pnpm dev`，确认 5173 端口的 Web 代理可访问 API，再使用同一验收命令的 `--development` 参数。脚本只读核对 direct 端点迁移校验值，通过 pooled 端点建立独立测试资源。测试用户仅使用短时 Session，通过本地代理查询持久化任务状态。专属随机队列使用测试入口独有的处理器验证领取、投递、同 ID 去重与首次失败重试。测试文档的索引版本保持为空。
 
-关停测试 Dispatcher 和 Worker 后，按确认的 ID 清理数据库记录，销毁专属测试队列并核对残留，比较验收前后的已有业务摘要，最后关闭连接。2026-12-06 已在 Neon Development 与开发 Upstash 通过上述集成验收，七类数据库记录及专属队列键残留均为 0，已有 5 条业务 `pending` 事件保持原状。Task 9 注册真实处理器及事务内发布逻辑后再打开业务队列。 [验收记录](../logs/daily/2026-12-06.md#task-8-真实集成验收)
+关停测试 Dispatcher 和 Worker 后，按确认的 ID 清理数据库记录，销毁专属测试队列并核对残留，比较验收前后的已有业务摘要，最后关闭连接。2026-12-06 已在 Neon Development 与开发 Upstash 通过上述集成验收，七类数据库记录及专属队列键残留均为 0，已有 5 条业务 `pending` 事件保持原状。 [验收记录](../logs/daily/2026-12-06.md#task-8-真实集成验收)
+
+### Task 9 索引验收与启用
+
+- 在根 `.env` 或生产密钥管理中配置 `EMBEDDING_PROVIDER=siliconflow`、`EMBEDDING_BASE_URL=https://api.siliconflow.cn/v1`、`EMBEDDING_API_KEY`、`EMBEDDING_MODEL=BAAI/bge-m3`、`EMBEDDING_DIMENSIONS=1024`。API 与 Worker 使用同一个模型标识和维度。Key 仅在服务端读取。
+- `pnpm --filter @ai-knowledge-hub/api run test:document-index:integration --dry-run` 离线核对开发目标与业务门禁。获授权后，先用同一入口的 `--model-preflight` 发送一批两条合成短文本，核对模型、批次结构、1024 维、耗时和已报 Token 用量。
+- 用 `--preflight` 只读核对 Neon Development pooled 与 direct、三条历史迁移校验值、pgvector 算子及开发 Upstash 的 TLS PING。确认唯一待应用项为 `20261207000000_add_document_chunks` 后，使用 `--migrate` 复核并通过现有 Prisma 配置执行 `migrate deploy` 和 `migrate status`，检查分块表、约束及业务数据摘要。
+- `migrate deploy` 返回成功后，可使用 `--verify-migration` 只读复核四条迁移记录、分块表和 CLI 状态。验收脚本对可识别的瞬时连接错误只重试一次只读检查。
+- 用 `--development` 验证第四条迁移、随机队列和三篇合成资料。脚本核对向量、索引提交、两个租约释放、真实检索排序、Top K、模型和用户隔离、旧版本退出、删除与归档。复查同一问题时复用本轮真实查询向量。关停测试 Dispatcher 与 Worker 后复核业务数据摘要及数据库、Redis 测试资源残留。
+- 正式启用需要单独授权。确认上述验收、Worker 部署、数据库表结构及 Redis TCP TLS 后，才在相应环境为 API 和 Worker 设置 `DOCUMENT_QUEUE_ENABLED=true`。Worker 在启动 Redis 处理前检查分块列和向量算子。缺少模型配置时 API 与 Web 继续启动，索引与语义搜索显示暂不可用。
+
+2026-12-07 已在批准的开发环境应用 Task 9 新增迁移，并完成 SiliconFlow、pgvector 和独立队列联调。隔离记录与队列键残留均为 0，8 条既有 `pending` 事件通过验收前后摘要比对。API、Web 和 Vite 代理烟测通过，正常 Worker 在业务门禁关闭时退出。 [集中验收记录](../logs/daily/2026-12-07.md#task-9-集中验收)
+
+用户授权在本开发环境启用业务索引，并于 2026-12-07 确认浏览器人工验收全部通过。根配置的业务队列保持开启，API、Web 和独立 Worker 继续运行。8 条积压已结算，2 条当前版本任务成功，6 条由 Dispatcher 以 `TASK_SUPERSEDED` 结束。运维统计按错误码识别实际投递失败，单列上述 6 条 `dead_letter` 结算。配置示例继续以队列关闭为默认。 [最终交付记录](../logs/daily/2026-12-07.md#task-9-最终交付)
+
+Neon Development 的偶发连接超时仍为观察项。Task 9 迁移经历史校验与表结构复核通过。首次状态检查中断时迁移前内存快照丢失，隔离验收前后的完整业务摘要一致，测试资源零残留。 [连接问题记录](../logs/issues/0010-neon-development-connection-timeouts.md)
+
+授权开启开发业务索引时，在根开发环境设置并确认模型配置，启动 `pnpm dev` 和独立的 `pnpm --filter @ai-knowledge-hub/api dev:worker`，然后在 Web 中完成以下验收。
+
+1. 创建一个专用知识库与非敏感 Markdown，保存后查看状态从待索引或索引中变为已索引。保存新版本后，待索引期间旧片段退出检索。
+2. 在知识库用自然语言提问，检查片段、相似度和来源文档链接。切换知识库时复查当前页面结果。保留空白文档、空搜索结果、错误提示和名称搜索的检查。
+3. 用另一个账户检查知识库隔离。只删除或归档本轮测试资料，再确认它们退出检索。失败重试可使用带有明确索引长度错误的专用文档验证按钮和任务状态，清理浏览器验收期间创建的记录。
 
 ## 开发 Redis 真库验收
 

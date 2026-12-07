@@ -42,7 +42,8 @@
 | 认证 | `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | 注册、签发或撤销会话、读取当前账号与 CSRF Token |
 | 知识库 | `GET/POST /knowledge-bases`, `GET/PATCH /knowledge-bases/{id}` | 列表、创建、详情、编辑和归档 |
 | 文档 | `GET /knowledge-bases/{id}/documents`, `GET/DELETE /documents/{id}` | 列表和详情返回处理状态，删除立即屏蔽访问 |
-| 文档上传与处理（后续） | `POST /knowledge-bases/{id}/documents`, `POST /documents/{id}/upload-complete`, `POST /documents/{id}/retry`, `GET /documents/{id}/download-url` | 创建签名上传地址、对象校验、接受后台任务、重试和授权下载 |
+| 索引重试与语义搜索 | `POST /documents/{id}/retry`, `POST /knowledge-bases/{id}/search` | 重试当前失败版本，检索已发布的当前版本分块 |
+| 文档上传与处理（后续） | `POST /knowledge-bases/{id}/documents`, `POST /documents/{id}/upload-complete`, `GET /documents/{id}/download-url` | 创建签名上传地址、对象校验、接受后台任务与授权下载 |
 | Markdown | `POST /knowledge-bases/{id}/documents/markdown`, `GET/PATCH /documents/{id}/content` | 在线创建、读取当前 Markdown 文本和保存新版本 |
 | 标签 | `GET/POST /tags`, `PATCH/DELETE /tags/{id}`, `PUT /documents/{id}/tags` | 标签管理与替换文档的标签集合 |
 | 摘要 | `GET/POST /documents/{id}/summary` | 读取当前版本摘要或排队生成 |
@@ -51,7 +52,7 @@
 | 统计 | `GET /stats/overview`, `GET /stats/activity` | 当前用户汇总与指定日期范围内的趋势 |
 | 管理端 | `GET /admin/users`, `PATCH /admin/users/{id}`, `GET /admin/stats`, `GET /admin/tasks`, `GET /admin/audit-logs` | 权限校验后提供账号管理、系统汇总、失败任务和审计 |
 
-文档解析、文档 Embedding、重新索引和 AI 文档总结使用 BullMQ 基础设施。Task 7 的 Markdown 写入已记录任务 ID 与待投递事件。Task 8 提供任务查询和队列框架，真实索引处理器接入前，已有事件继续处于 `pending`。使用 OSS 短时签名 URL 的上传与下载由后续阶段接入。
+文档解析、文档 Embedding、重新索引和 AI 文档总结使用 BullMQ 基础设施。Task 9 接入 Markdown 索引发布，业务队列默认关闭。使用 OSS 短时签名 URL 的上传与下载由后续阶段接入。
 
 `GET /health/ready` 在 PostgreSQL 和登录 Redis 均可用时返回 `200` 和 `data.status: "ready"`。任一依赖失败或达到探测截止时间时返回 `503` 和 `data.status: "not ready"`。下一次请求可以发起新探测。两种响应均包含 `requestId` 和 `Cache-Control: no-store`，响应不暴露依赖连接信息。
 
@@ -140,13 +141,27 @@
 - 归档知识库允许读取，创建、保存和删除返回 `409 KNOWLEDGE_BASE_ARCHIVED`。保存版本不匹配返回 `409 DOCUMENT_VERSION_CONFLICT`，客户端保留草稿并由用户处理。当前正文不可用返回 `409 DOCUMENT_CONTENT_UNAVAILABLE`。
 - 无效 UUID、游标、JSON 或字段返回 `400 VALIDATION_ERROR`。正文或 JSON 超限返回 `413 PAYLOAD_TOO_LARGE`，不受支持的媒体类型、字符集或压缩编码返回 `415 UNSUPPORTED_MEDIA_TYPE`。
 
-创建和保存把文档当前版本、该版本正文、`queued` 的 `reindex_document` 任务及 `pending` Outbox 事件在一个事务中提交。成功后正文立即可读。文档元数据中的 `indexingAvailable` 表示当前部署是否配置了真实索引处理器并开启队列。正文响应中的 `taskId` 对应当前版本的最新重新索引任务，可以为 `null`。上传、主动重试和索引发布在后续阶段接入。 [数据库设计](DATABASE.md#task-7-文档与-markdown-迁移)
+创建和保存把文档当前版本、该版本正文、`queued` 的 `reindex_document` 任务及 `pending` Outbox 事件在一个事务中提交。成功后正文立即可读。`indexingAvailable` 表示部署配置已允许索引。列表和详情在已发布的当前 Markdown 版本提供 `hasSearchableContent`，用于提示零分块版本。正文响应中的 `taskId` 对应当前版本的最新重新索引任务，可以为 `null`。 [数据库设计](DATABASE.md#markdown-版本与索引发布)
 
 ## 文档任务状态
 
 `GET /tasks/{id}` 使用现有 Cookie Session，返回 `200` 和 `{ data, requestId }`，并设置 `Cache-Control: no-store`。任务、关联文档及知识库均限当前用户，归档知识库仍可查看历史任务。资源不存在、已删除或不属于该用户时返回 `404 TASK_NOT_FOUND`，匿名请求返回 `401 UNAUTHENTICATED`。
 
-`data` 包含 `id`、`type`、`resourceId`、`resourceVersion`、`status`、`errorCode`、`processingAvailable`、`createdAt` 和 `updatedAt`。`processingAvailable` 表示当前部署是否开启该任务类型的处理能力。`errorCode` 的公开值为 `DOCUMENT_TASK_FAILED`、`DOCUMENT_DISPATCH_FAILED`、`DOCUMENT_JOB_LOST` 或 `null`。时间使用 UTC ISO 8601。 [任务生命周期](DATABASE.md#outbox-投递与恢复)
+`data` 包含 `id`、`type`、`resourceId`、`resourceVersion`、`status`、`errorCode`、`processingAvailable`、`createdAt` 和 `updatedAt`。`processingAvailable` 表示当前部署是否配置该任务类型的处理能力。`errorCode` 的公开值为 `DOCUMENT_TASK_FAILED`、`DOCUMENT_DISPATCH_FAILED`、`DOCUMENT_JOB_LOST`、`DOCUMENT_INDEX_LIMIT_EXCEEDED` 或 `null`。时间使用 UTC ISO 8601。 [任务生命周期](DATABASE.md#outbox-投递与恢复)
+
+### 主动重试
+
+`POST /documents/{id}/retry` 使用空请求体，要求 Cookie Session、`Origin`、`X-CSRF-Token` 和文档归属。返回 `202` 和 `{ data: { taskId }, requestId }`。只为当前失败版本新建任务，保持 `contentVersion`。事务锁定知识库和文档，将文档恢复到 `queued` 并写入任务及 Outbox。并发请求复用当前版本已有在途任务的 ID。
+
+已删除或越权的文档返回 `404 DOCUMENT_NOT_FOUND`。归档知识库返回 `409 KNOWLEDGE_BASE_ARCHIVED`，当前版本无在途任务且状态未失败时返回 `409 DOCUMENT_RETRY_NOT_ALLOWED`。索引能力或数据表未配置时返回 `503 DOCUMENT_INDEX_UNAVAILABLE`。
+
+## 语义搜索
+
+`POST /knowledge-bases/{id}/search` 需要 Cookie Session、`Origin` 和 `X-CSRF-Token`。接受最多 8 KiB 的未压缩 UTF-8 JSON，请求示例为 `{ "query": "Vue 3 如何缓存计算结果？", "topK": 5 }`。问题去除首尾空白后为 1–500 个 Unicode 码点，`topK` 可省略，默认 5，范围 1–20 的整数。
+
+成功返回 `200` 及 `{ data: { items }, requestId }`，并设置 `Cache-Control: no-store`。每项包含 `chunkId`、`documentId`、`documentTitle`、`contentVersion`、`position`、`content`、`pageNumber` 和 `similarity`。Markdown 的页码为 `null`，位置从 0 开始。相似度为 `1 - 余弦距离`，按距离升序、分块 UUID 升序排列。空知识库或无可检索的分块返回空列表。首版按 `topK` 截取，余弦相似度表示向量接近程度。
+
+他人的知识库返回 `404 KNOWLEDGE_BASE_NOT_FOUND`，归档返回 `409 KNOWLEDGE_BASE_ARCHIVED`。未配置能力返回 `503 DOCUMENT_INDEX_UNAVAILABLE`，查询并发或上游限流返回 `429 RATE_LIMITED`，模型失败返回 `502 EMBEDDING_SEARCH_FAILED`，模型超时返回 `504 EMBEDDING_SEARCH_TIMEOUT`。
 
 ## RAG 问答 SSE
 

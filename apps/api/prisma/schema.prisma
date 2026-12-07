@@ -116,9 +116,26 @@ model DocumentMarkdownVersion {
   content        String
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   document       Document @relation(fields: [documentId], references: [id])
+  chunks         DocumentChunk[]
 
   @@id([documentId, contentVersion])
   @@map("document_markdown_versions")
+}
+
+model DocumentChunk {
+  id             String                  @id @default(uuid()) @db.Uuid
+  documentId     String                  @map("document_id") @db.Uuid
+  contentVersion Int                     @map("content_version")
+  position       Int
+  content        String
+  pageNumber     Int?                    @map("page_number")
+  tokenCount     Int?                    @map("token_count")
+  embedding      Unsupported("vector(1024)")
+  embeddingModel String                  @map("embedding_model")
+  version        DocumentMarkdownVersion @relation(fields: [documentId, contentVersion], references: [documentId, contentVersion], onDelete: Cascade)
+
+  @@unique([documentId, contentVersion, position])
+  @@map("document_chunks")
 }
 
 model AsyncTask {

@@ -1,4 +1,5 @@
 import type {
+  DocumentRetryResponse,
   CreateMarkdownDocumentRequest, DocumentListQuery, DocumentListResponse, DocumentMetadata, DocumentTask, MarkdownContentResponse,
   MarkdownWriteResponse, SaveMarkdownDocumentRequest,
 } from '@ai-knowledge-hub/shared'
@@ -45,4 +46,9 @@ export async function saveMarkdown(id: string, input: SaveMarkdownDocumentReques
 
 export async function deleteDocument(id: string, signal: AbortSignal) {
   await http.delete(documentPath(id), { signal })
+}
+
+export async function retryDocumentIndex(id: string, signal: AbortSignal) {
+  const response = await http.post<ApiResponse<DocumentRetryResponse>>(`${documentPath(id)}/retry`, undefined, { signal })
+  return response.data.data
 }

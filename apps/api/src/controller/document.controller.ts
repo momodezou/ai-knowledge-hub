@@ -58,6 +58,12 @@ export class DocumentController {
     return reply(this.ctx, await this.documents.saveMarkdown(user.id, documentId, input));
   }
 
+  @Post('/:id/retry')
+  async retry(@Param('id') id: string) {
+    const { user } = getAuthenticatedSession(this.ctx);
+    return reply(this.ctx, await this.documents.retry(user.id, readResourceId(id)), HttpStatus.ACCEPTED);
+  }
+
   @Del('/:id')
   async remove(@Param('id') id: string) {
     const { user } = getAuthenticatedSession(this.ctx);

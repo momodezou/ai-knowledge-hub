@@ -260,12 +260,12 @@ describe('Document workspace', () => {
       return reply(config, task)
     })
     expect(view.text()).toContain('待索引')
-    expect(view.text()).toContain('后台索引将在后续模块接入。')
+    expect(view.text()).toContain('后台索引暂不可用。')
     expect(readTask).not.toHaveBeenCalled()
     await router.push(editorPath)
     await flushPromises()
     expect(view.text()).toContain('待索引')
-    expect(view.text()).toContain('后台索引将在后续模块接入。')
+    expect(view.text()).toContain('后台索引暂不可用。')
     await vi.advanceTimersByTimeAsync(30_000)
     expect(readTask).toHaveBeenCalledTimes(1)
   })
@@ -300,5 +300,126 @@ describe('Document workspace', () => {
     expect(signal?.aborted).toBe(true)
     next.resolve()
     await flushPromises()
+  })
+
+  it('searches semantically once, shows text snippets, and links to the source document', async () => {
+    const pending = deferred()
+    const runSearch = vi.fn()
+    const endpoint = '/knowledge-bases/library/search'
+    const { view, router } = await open(listPath, async config => {
+      if (config.url === endpoint) {
+        runSearch(JSON.parse(config.data), config.headers.get('X-CSRF-Token'))
+        if (runSearch.mock.calls.length === 1) return reply(config, { items: [] })
+        if (runSearch.mock.calls.length === 2) return problem(config, 503, 'DOCUMENT_INDEX_UNAVAILABLE', '语义搜索暂不可用')
+        await pending.promise
+        return reply(config, { items: [{
+          chunkId: 'chunk', documentId: entry.id, documentTitle: '源文档', contentVersion: 1, position: 0,
+          content: '<img src=x onerror=alert(1)>\n测试片段', pageNumber: null, similarity: 0.8123,
+        }] })
+      }
+      if (config.url === contentApi) return reply(config, entry)
+      return reply(config, { items: [entry], nextCursor: null })
+    })
+    const section = view.get('.semantic-search')
+    const form = section.get('form')
+    const input = section.get('input')
+    await input.setValue('  如何缓存？  ')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(runSearch).toHaveBeenCalledExactlyOnceWith({ query: '如何缓存？' }, 'fixture-csrf')
+    expect(section.text()).toContain('没有可检索的片段')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(section.get('[role="alert"]').text()).toBe('语义搜索暂不可用')
+    await form.trigger('submit')
+    await form.trigger('submit')
+    expect(runSearch).toHaveBeenCalledTimes(3)
+    expect(section.text()).toContain('正在查找片段')
+    pending.resolve()
+    await flushPromises()
+    expect(section.text()).toContain('余弦相似度 0.812')
+    expect(section.text()).toContain('<img src=x onerror=alert(1)>')
+    expect(section.find('img').exists()).toBe(false)
+    const result = section.get('li a')
+    expect(result.attributes('href')).toBe(editorPath)
+    await result.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe(editorPath)
+  })
+
+  it('cancels a semantic search when switching knowledge bases and drops its late results', async () => {
+    const pending = deferred()
+    let signal: InternalAxiosRequestConfig['signal']
+    const { view, router } = await open(listPath, async config => {
+      if (config.url === '/knowledge-bases/next') return reply(config, { ...library, id: 'next', name: '另一知识库' })
+      if (config.url?.endsWith('/search')) {
+        signal = config.signal
+        await pending.promise
+        return reply(config, { items: [{ chunkId: 'late', documentTitle: '旧结果', similarity: 0.7 }] })
+      }
+      return reply(config, { items: [], nextCursor: null })
+    })
+    await view.get('.semantic-search input').setValue('旧知识库问题')
+    await view.get('.semantic-search form').trigger('submit')
+    expect(signal?.aborted).toBe(false)
+    await router.push('/app/knowledge-bases/next/documents')
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+    pending.resolve()
+    await flushPromises()
+    expect(view.text()).toContain('另一知识库')
+    expect(view.text()).not.toContain('旧结果')
+  })
+
+  it('retries one failed index and refreshes editor metadata while leaving a draft intact', async () => {
+    const failed = { ...entry, status: 'failed', taskId: null, indexingAvailable: true, content: ' \n\t' }
+    let taskRequests = 0
+    let retries = 0
+    const { view } = await open(editorPath, async config => {
+      if (config.url === contentApi) return reply(config, failed)
+      if (config.url === '/documents/entry/retry') {
+        if (++retries === 1) return problem(config, 503, 'DOCUMENT_INDEX_UNAVAILABLE', '索引暂不可用')
+        return reply(config, { taskId: 'retry-task' }, 202)
+      }
+      if (config.url === '/tasks/retry-task') {
+        taskRequests++
+        return reply(config, { id: 'retry-task', resourceId: entry.id, resourceVersion: 1, status: 'succeeded',
+          processingAvailable: true })
+      }
+      expect(config.url).toBe('/documents/entry')
+      return reply(config, { ...failed, indexedVersion: 1, status: 'ready', hasSearchableContent: false })
+    })
+    await view.get('textarea').setValue('未保存的新草稿')
+    await button(view, '重新索引').trigger('click')
+    await flushPromises()
+    expect(view.get('[role="alert"]').text()).toBe('索引暂不可用')
+    await button(view, '重新索引').trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('已索引')
+    expect(view.text()).toContain('无可检索内容')
+    expect(view.get('textarea').element.value).toBe('未保存的新草稿')
+    expect(taskRequests).toBe(1)
+  })
+
+  it('retries from the document list and displays fresh metadata after indexing', async () => {
+    const failed = { ...entry, status: 'failed', indexingAvailable: true }
+    const retry = vi.fn()
+    const { view } = await open(listPath, async config => {
+      if (config.url === listApi) return reply(config, { items: [failed], nextCursor: null })
+      if (config.url === '/documents/entry/retry') {
+        retry(config.headers.get('X-CSRF-Token'))
+        return reply(config, { taskId: 'list-retry' }, 202)
+      }
+      if (config.url === '/tasks/list-retry') return reply(config, {
+        id: 'list-retry', resourceId: entry.id, resourceVersion: 1, status: 'succeeded', processingAvailable: true,
+      })
+      expect(config.url).toBe('/documents/entry')
+      return reply(config, { ...failed, status: 'ready', indexedVersion: 1, hasSearchableContent: false })
+    })
+    await button(view, '重新索引').trigger('click')
+    await flushPromises()
+    expect(retry).toHaveBeenCalledExactlyOnceWith('fixture-csrf')
+    expect(view.get('.document-list').text()).toContain('已索引 · 无可检索内容')
+    expect(view.findAll('button').some(control => control.text() === '重新索引')).toBe(false)
   })
 })

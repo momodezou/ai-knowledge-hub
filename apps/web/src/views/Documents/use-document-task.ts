@@ -3,10 +3,10 @@ import type { DocumentMetadata, DocumentTask, MarkdownContentResponse } from '@a
 import { HttpError } from '@/api/http'
 import { getDocument, getDocumentTask } from '@/api/modules/documents'
 
-const interval = 5_000
-const maximumQueries = 7
+export const indexPollInterval = 5_000
+export const maximumIndexQueries = 7
 
-export function useDocumentTask(current: () => MarkdownContentResponse | undefined,
+export function useDocumentTask(current: () => Pick<MarkdownContentResponse, 'id' | 'contentVersion' | 'taskId' | 'indexingAvailable'> | undefined,
   updateStatus: (entry: DocumentMetadata) => void) {
   const task = shallowRef<DocumentTask>()
   watch([() => current()?.id, () => current()?.contentVersion, () => current()?.taskId],
@@ -25,7 +25,7 @@ export function useDocumentTask(current: () => MarkdownContentResponse | undefin
       })
 
       function schedule() {
-        if (!request.signal.aborted && queries < maximumQueries) timer = setTimeout(() => { void refresh() }, interval)
+        if (!request.signal.aborted && queries < maximumIndexQueries) timer = setTimeout(() => { void refresh() }, indexPollInterval)
       }
 
       async function refresh() {

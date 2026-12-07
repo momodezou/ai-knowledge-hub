@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { ElDialog } from 'element-plus'
-import { onScopeDispose, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { DocumentMetadata, KnowledgeBase } from '@ai-knowledge-hub/shared'
 import { HttpError } from '@/api/http'
-import { createMarkdown, listDocuments } from '@/api/modules/documents'
+import { createMarkdown, listDocuments, retryDocumentIndex } from '@/api/modules/documents'
 import { getKnowledgeBase } from '@/api/modules/knowledge-bases'
 import { statusLabel } from './document-status'
+import SemanticSearch from './SemanticSearch.vue'
+import { indexPollInterval, maximumIndexQueries, useDocumentTask } from './use-document-task'
 
 const props = defineProps<{ knowledgeBaseId: string }>()
 const router = useRouter()
@@ -27,7 +29,19 @@ const title = ref('')
 const creating = ref(false)
 const createError = ref('')
 const feedback = ref('')
+const retrying = ref<string>()
+const retryError = ref('')
+const retryTask = ref<{ id: string; contentVersion: number; taskId: string; indexingAvailable: boolean }>()
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' })
+const hasActiveIndex = computed(() => base.value && !base.value.archivedAt &&
+  items.value.some(item => item.indexingAvailable && ['queued', 'processing'].includes(item.status)))
+
+function updateStatus(entry: DocumentMetadata) {
+  const index = items.value.findIndex(item => item.id === entry.id && item.contentVersion === entry.contentVersion)
+  if (index >= 0) items.value[index] = entry
+}
+
+useDocumentTask(() => retryTask.value, updateStatus)
 
 async function loadBase() {
   if (baseLoading.value) return
@@ -69,6 +83,41 @@ async function loadDocuments(append = false) {
 }
 
 watch(search, () => { void loadDocuments() }, { immediate: true })
+watch([hasActiveIndex, search], ([active], _, onCleanup) => {
+  if (!active) return
+  const polling = new AbortController()
+  let timer: ReturnType<typeof setTimeout>
+  let remaining = maximumIndexQueries
+  onCleanup(() => { polling.abort(); clearTimeout(timer) })
+
+  function schedule() {
+    if (!polling.signal.aborted && remaining > 0) timer = setTimeout(() => { void refresh() }, indexPollInterval)
+  }
+
+  async function refresh() {
+    remaining -= 1
+    if (!listLoading.value) {
+      try {
+        const result = await listDocuments(props.knowledgeBaseId, {
+          search: search.value || undefined, limit: Math.min(100, Math.max(20, items.value.length)),
+        }, polling.signal)
+        if (!polling.signal.aborted) {
+          const visible = new Map(result.items.map(item => [item.id, item]))
+          items.value = items.value.map(item => {
+            const entry = visible.get(item.id)
+            return entry && (entry.contentVersion > item.contentVersion ||
+              (entry.contentVersion === item.contentVersion && entry.updatedAt >= item.updatedAt)) ? entry : item
+          })
+        }
+      } catch (error) {
+        if (error instanceof HttpError && [401, 403, 404].includes(error.status ?? 0)) return
+      }
+    }
+    schedule()
+  }
+
+  schedule()
+})
 void loadBase()
 onScopeDispose(() => {
   page.abort()
@@ -80,6 +129,23 @@ function openCreate() {
   createError.value = ''
   feedback.value = ''
   showCreate.value = true
+}
+
+async function retryIndex(item: DocumentMetadata) {
+  if (retrying.value || item.status !== 'failed' || !item.indexingAvailable || base.value?.archivedAt) return
+  retrying.value = item.id
+  retryError.value = ''
+  try {
+    const { taskId } = await retryDocumentIndex(item.id, page.signal)
+    if (!page.signal.aborted) {
+      updateStatus({ ...item, status: 'queued', errorCode: null })
+      retryTask.value = { id: item.id, contentVersion: item.contentVersion, taskId, indexingAvailable: true }
+    }
+  } catch (error) {
+    if (!page.signal.aborted) retryError.value = error instanceof HttpError ? error.message : '无法重新索引，请重试。'
+  } finally {
+    retrying.value = undefined
+  }
 }
 
 async function submitCreate() {
@@ -133,11 +199,13 @@ async function submitCreate() {
         </div>
         <el-button v-if="!base.archivedAt" type="primary" @click="openCreate">新建 Markdown</el-button>
       </header>
+      <SemanticSearch v-if="!base.archivedAt" :knowledge-base-id="knowledgeBaseId" />
       <form class="document-actions search" role="search" @submit.prevent="search = searchInput.trim()">
         <input v-model="searchInput" type="search" aria-label="搜索文档名称" placeholder="搜索文档名称" />
         <el-button native-type="submit">搜索</el-button>
       </form>
       <p v-if="feedback" class="document-meta" role="status">{{ feedback }}</p>
+      <p v-if="retryError" class="document-error" role="alert">{{ retryError }}</p>
       <div :aria-busy="listLoading">
         <ul v-if="items.length" class="document-list">
           <li v-for="item in items" :key="item.id">
@@ -145,10 +213,14 @@ async function submitCreate() {
               {{ item.fileName }}
             </RouterLink>
             <span class="document-meta"><time :datetime="item.updatedAt">{{ dateFormat.format(new Date(item.updatedAt)) }}</time>
-              · {{ statusLabel[item.status] }}</span>
+              · {{ statusLabel[item.status] }}<span v-if="item.status === 'ready' && item.hasSearchableContent === false"> · 无可检索内容</span>
+              <span v-if="item.errorCode === 'DOCUMENT_INDEX_LIMIT_EXCEEDED'"> · 超出索引长度限制</span></span>
+            <el-button v-if="item.status === 'failed' && !base.archivedAt" :loading="retrying === item.id"
+              :disabled="!!retrying || !item.indexingAvailable" @click="retryIndex(item)">重新索引</el-button>
           </li>
         </ul>
-        <p v-if="items.some(item => item.status === 'queued' && !item.indexingAvailable)" class="document-meta queue-note">后台索引将在后续模块接入。</p>
+        <p v-if="items.some(item => ['queued', 'failed'].includes(item.status) && !item.indexingAvailable)"
+          class="document-meta queue-note">后台索引暂不可用。</p>
         <el-button v-if="items.some(item => item.indexingAvailable && ['queued', 'processing'].includes(item.status))"
           class="load-more" :disabled="listLoading" @click="loadDocuments()">刷新索引状态</el-button>
         <div v-if="listError" class="document-state">

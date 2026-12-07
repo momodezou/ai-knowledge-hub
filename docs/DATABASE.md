@@ -56,7 +56,7 @@
 
 ## Outbox 投递与恢复
 
-Task 8 复用 Task 7 的表、索引和约束。Dispatcher 仅领取已注册处理器的类型。默认生产处理器表为空，真实 `reindex_document` 的任务和 Outbox 事件保持 `queued` 与 `pending`。每批最多领取 10 条，投递领取和执行使用独立的 60 秒租约。Redis 操作在领取事务提交后执行。两组令牌分别约束投递确认和任务状态更新。
+Task 8 复用 Task 7 的表、索引和约束。Dispatcher 仅领取已注册处理器的类型。Task 9 接入 `reindex_document`，默认关闭业务队列。每批最多领取 10 条，投递领取和执行使用独立的 60 秒租约。Redis 操作在领取事务提交后执行。两组令牌分别约束投递确认和任务状态更新。
 
 - 事件状态为 `pending`、`dispatching`、`published` 和 `dead_letter`。业务事务只创建 `pending`。Dispatcher 通过 `FOR UPDATE SKIP LOCKED` 批量领取到期事件并写入 `lease_token` 和 `lease_expires_at`，提交后才向 BullMQ 投递。确认结果时必须匹配当前租约令牌，防止已失效的 Dispatcher 覆盖新状态。 [PostgreSQL 锁定查询](https://www.postgresql.org/docs/17/sql-select.html)
 - Redis 载荷包含 `outboxEventId`、`taskId`、`documentId`、`contentVersion`。投递成功后记录 `published_at`，它只表示队列接收。确认丢失时按相同事件 ID 重投，Worker 通过持久任务状态和版本条件处理重复执行，即使旧 Redis 作业已清理也适用。
@@ -74,6 +74,12 @@ Task 8 复用 Task 7 的表、索引和约束。Dispatcher 仅领取已注册处
 ## 向量与迁移
 
 1. 通过首个 SQL 迁移启用 `vector` 扩展，通过 `pg_extension` 查验安装及版本。
-2. 确定嵌入模型后，按输出维度创建 `vector(n)`，并记录模型标识。不混用维度和度量不兼容的向量。
-3. 首版以余弦距离为设计基线。在真实数据规模下对照精确检索验证召回和性能，再决定是否增加匹配度量的 HNSW 索引。
+2. Task 9 迁移 `20261207000000_add_document_chunks` 新建 `document_chunks`。分块使用 UUID 主键，文档版本外键引用 `document_markdown_versions(document_id, content_version)`，级联删除。唯一 B-tree 键 `(document_id, content_version, position)` 支持按文档版本过滤和清理。Prisma 将 `embedding` 映射为 `Unsupported("vector(1024)")`，使用绑定参数写入和读取。Markdown 的 `page_number`、`token_count` 为 `NULL`，硅基流动的批次用量只记入调用指标。 [迁移 SQL](../apps/api/prisma/migrations/20261207000000_add_document_chunks/migration.sql)
+3. 模型标识为 `siliconflow:BAAI/bge-m3`。保存提交后，状态或版本变化立即使旧分块退出检索。删除文档和归档知识库同样立即使其退出检索。发布事务替换该文档全部分块，保留 Markdown 历史版本。检索使用匹配模型的已发布当前分块，按余弦距离精确排序，首版采用常规 B-tree 索引。
 4. Prisma CLI 通过 `datasource.url` 使用 Neon direct `DIRECT_URL`。`prisma migrate dev` 通过 `datasource.shadowDatabaseUrl` 使用 `SHADOW_DATABASE_URL` 指向的独立可重置影子数据库或专用 Neon 影子分支，影子目标与开发目标必须隔离。发布前在隔离环境验证迁移，并为影响存量数据的变更制定备份与恢复方案。
+
+切换模型需先确定新向量维度、距离和回填策略，再对当前版本重新构建索引，并在重建完成后切换查询模型。以模型标识隔离向量空间。软删除文档的向量可在后续清理任务中按文档清理。
+
+Task 9 集中验收的迁移前检查比对已批准 Development 的 pooled 与 direct 目标、三条历史迁移校验值，以及 pgvector 余弦算子。执行唯一新增迁移后检查 UUID 主键、1024 维列、版本复合外键、位置唯一 B-tree 和三项检查约束。迁移前后对用户、Session、知识库、文档、Markdown 版本、任务和 Outbox 使用行数与数据库内摘要比对。 [验收入口](DEPLOYMENT.md#task-9-索引验收与启用)
+
+**Neon Development 已应用 Task 9 迁移。** 2026-12-07 通过 `migrate deploy` 应用唯一新增项 `20261207000000_add_document_chunks`，后续 `migrate status` 及四条迁移校验值通过。确认 pgvector `0.8.7`、分块表 UUID 主键、`vector(1024)`、版本复合外键、位置唯一 B-tree 与三个检查约束。首次 CLI 状态检查中断时，迁移前内存快照未持久化，无法逐项补比迁移前后的摘要。运行隔离索引前后，完整业务摘要一致，包含 4 篇文档与 8 条待投递事件。 [集中验收](../logs/daily/2026-12-07.md#task-9-集中验收)

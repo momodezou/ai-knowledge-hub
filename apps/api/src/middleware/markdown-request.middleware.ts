@@ -9,6 +9,7 @@ import { invalid } from '../utils/resource-query.js';
 const maxJsonBytes = maxMarkdownBytes * 6 + 4096;
 const createPath = /^\/api\/v1\/knowledge-bases\/[^/]+\/documents\/markdown\/?$/;
 const savePath = /^\/api\/v1\/documents\/[^/]+\/content\/?$/;
+const searchPath = /^\/api\/v1\/knowledge-bases\/[^/]+\/search\/?$/;
 
 @Middleware()
 export class MarkdownRequestMiddleware {
@@ -17,12 +18,16 @@ export class MarkdownRequestMiddleware {
       if ((ctx.method === 'POST' && createPath.test(ctx.path)) || (ctx.method === 'PATCH' && savePath.test(ctx.path))) {
         ctx.disableBodyParser = true;
       }
+      if (ctx.method === 'POST' && searchPath.test(ctx.path)) {
+        ctx.disableBodyParser = true;
+        ctx.set('Cache-Control', 'no-store');
+      }
       return next();
     };
   }
 }
 
-export async function readMarkdownJson(ctx: Context): Promise<unknown> {
+export async function readMarkdownJson(ctx: Context, maxBytes = maxJsonBytes): Promise<unknown> {
   let type: MIMEType;
   try {
     type = new MIMEType(ctx.get('Content-Type'));
@@ -39,14 +44,14 @@ export async function readMarkdownJson(ctx: Context): Promise<unknown> {
     ctx.set('Connection', 'close');
     throw new ApiError('PAYLOAD_TOO_LARGE');
   };
-  if (Number(ctx.get('Content-Length')) > maxJsonBytes) rejectOversize();
+  if (Number(ctx.get('Content-Length')) > maxBytes) rejectOversize();
 
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of ctx.req.iterator({ destroyOnReturn: false })) {
     const buffer = chunk as Buffer;
     size += buffer.length;
-    if (size > maxJsonBytes) rejectOversize();
+    if (size > maxBytes) rejectOversize();
     chunks.push(buffer);
   }
 

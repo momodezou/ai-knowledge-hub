@@ -1,6 +1,7 @@
 import { createSecretKey, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { inspect, parseEnv } from 'node:util';
+import { readEmbeddingConfig } from '../infrastructure/embedding/config.js';
 
 type AppEnvironment = 'development' | 'test' | 'production';
 
@@ -148,6 +149,7 @@ export function resolveAppEnv(workspaceEnv: NodeJS.Dict<string>, processEnv: Nod
     databaseUrl: values.DATABASE_URL?.trim() || undefined,
     redisUrl: readRedisUrl(values.REDIS_URL, nodeEnv),
     documentQueueEnabled: nodeEnv !== 'test' && documentQueue === 'true',
+    embedding: nodeEnv === 'test' ? undefined : readEmbeddingConfig(values),
     sessionCsrfKey,
     loginRateLimitKey,
     sessionTtlSeconds: readPositiveInteger(values.SESSION_TTL_SECONDS, 'SESSION_TTL_SECONDS', 604_800, 2_592_000),

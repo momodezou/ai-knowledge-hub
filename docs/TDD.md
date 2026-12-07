@@ -53,7 +53,7 @@ Task 5.2 使用可复用的 `AuthenticationMiddleware` 保护路由，例如 `@G
 
 Task 7 实现在线 Markdown 的业务事务和 `pending` 事件写入。Task 8 接手投递与消费，并按当前文档版本、软删除和归档状态处理事件。Web 使用 `markdown-it` 解析 Markdown，禁用原始 HTML 和图片，并用 DOMPurify 按标签与属性白名单清洗后渲染。 [解析器](https://github.com/markdown-it/markdown-it) · [HTML 清洗器](https://github.com/cure53/DOMPurify)
 
-Task 8 固定 BullMQ `6.7.12`，队列为 `document-processing`，Worker 并发 1，空闲轮询 5 秒，正常作业最多尝试 3 次并从 5 秒指数退避。有效执行租约造成的重复消费由 BullMQ 延迟同一 Job，保留正常执行尝试次数。Task 9 在 `documentHandlers` 注册真实处理器。计算在执行租约下完成，返回的发布回调由 Worker 放入检查归属、版本和租约的同一事务。部署处理器后再设置 `DOCUMENT_QUEUE_ENABLED=true`。 [BullMQ 6 版本记录](https://github.com/taskforcesh/bullmq/releases/tag/v6.7.12)
+Task 8 固定 BullMQ `6.7.12`，队列为 `document-processing`，Worker 并发 1，空闲轮询 5 秒，正常作业最多尝试 3 次并从 5 秒指数退避。有效执行租约造成的重复消费由 BullMQ 延迟同一 Job，保留正常执行尝试次数。Task 9 注册 `reindex_document` 处理器，计算完成后交由现有事务回调检查归属、版本和租约并发布。默认关闭业务队列，启用条件见部署说明。 [BullMQ 6 版本记录](https://github.com/taskforcesh/bullmq/releases/tag/v6.7.12) · [启用条件](DEPLOYMENT.md#task-9-索引验收与启用)
 
 1. 上传确认校验资源归属、大小和对象元数据，安排 `parse_document`。解析后按版本记录结果并安排 `embed_document`，已解析的 Markdown 可在线阅读和编辑。文档总结继续使用 `summarize_document`。文档类任务使用同一持久化投递流程。
 2. 创建或编辑 Markdown 时，API 在一个 PostgreSQL 事务内写入文本及版本、递增或初始化 `content_version`、将索引状态设为 `queued`，并插入 `async_tasks` 和对应 `outbox_events`。同版本主动重新索引复用该事务边界，保留 `content_version`，只为已失败的当前版本创建新任务，在途请求返回已有 `taskId`。API 在事务成功后返回，由 Dispatcher 接手 Redis 投递。
@@ -72,6 +72,12 @@ Task 8 固定 BullMQ `6.7.12`，队列为 `document-processing`，Worker 并发 
 - 服务层定义摘要、生成和嵌入接口。配置模型、超时、并发和输入长度上限。向日志写入模型、耗时、请求标识与用量。
 - 摘要 Worker 从授权文档提取文本并按输入限制组织内容，将结果归档到对应文档版本。
 - 外部 API 输入遵循最少数据原则，原始文档、提示词、模型答复及密钥不作为默认日志内容。
+
+### Task 9 Markdown 索引与语义搜索
+
+- 使用 SiliconFlow 的 `POST /embeddings`、`BAAI/bge-m3` 和 1024 维向量。Node 原生 Fetch 采用每批最多 8 条、批次串行、单次 10 秒超时，并响应 Worker 租约或浏览器断开触发的取消信号。按响应 `index` 重排结果，并校验条数、维度、可存储的有限数值及非零向量。网络、超时、429 及临时上游错误使用 BullMQ 的有限重试，认证、输入及响应格式错误直接结算。Provider 记录请求 UUID、模型、耗时和批次 Token 总量。 [SiliconFlow Embedding API](https://docs.siliconflow.cn/docs/api/embeddings-post)
+- 分块保留标题路径、段落顺序和可容纳的围栏代码块。目标 800 个 Unicode 码点，硬上限 1000，含标题路径。超长段落或围栏按码点拆分，优先选择邻近换行，拆分片段最多重叠 100 码点。标题路径最多 500 码点，每篇最多 128 块且提交给模型的输入总计最多 100,000 码点。超限为明确的任务失败，空白文档发布零分块。码点计数用于应用输入限制。
+- 查询前授权，缺少可检索分块时直接返回空列表。每个 API 进程最多并行运行四次查询向量化，超量立即返回 429。查询和文档共享模型标识，pgvector 使用 `<=>` 精确排序，按距离及分块 UUID 升序返回。查询服务可供后续 RAG 复用。 [pgvector 距离算子](https://github.com/pgvector/pgvector#querying) · [API 契约](API.md#语义搜索)
 
 ### RAG 问答与 SSE 生命周期
 

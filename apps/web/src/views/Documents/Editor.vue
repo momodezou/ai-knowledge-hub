@@ -4,7 +4,7 @@ import { computed, inject, onScopeDispose, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
 import type { KnowledgeBase, MarkdownContentResponse } from '@ai-knowledge-hub/shared'
 import { HttpError } from '@/api/http'
-import { deleteDocument, getMarkdown, saveMarkdown } from '@/api/modules/documents'
+import { deleteDocument, getMarkdown, retryDocumentIndex, saveMarkdown } from '@/api/modules/documents'
 import { getKnowledgeBase } from '@/api/modules/knowledge-bases'
 import { confirmWorkspaceLeave } from '@/layouts/workspace-navigation'
 import MarkdownPreview from './MarkdownPreview.vue'
@@ -30,16 +30,21 @@ const showDelete = ref(false)
 const deleting = ref(false)
 const deleted = ref(false)
 const deleteError = ref('')
+const retrying = ref(false)
+const retryError = ref('')
 const archived = ref(false)
 const modes = [{ key: 'source', label: '原文' }, { key: 'split', label: '分屏' }, { key: 'preview', label: '预览' }] as const
 const mode = ref<typeof modes[number]['key']>('split')
 const dirty = computed(() => !!document.value && !deleted.value && draft.value !== document.value.content)
 const readOnly = computed(() => archived.value || document.value?.sourceType !== 'markdown_editor')
-const busy = computed(() => saving.value || deleting.value)
+const busy = computed(() => saving.value || deleting.value || retrying.value)
 const listRoute = { name: 'documents', params: { knowledgeBaseId: props.knowledgeBaseId } }
 const task = useDocumentTask(() => deleted.value ? undefined : document.value, entry => {
   if (document.value?.id === entry.id && document.value.contentVersion === entry.contentVersion) {
-    document.value = { ...document.value, status: entry.status, indexedVersion: entry.indexedVersion, errorCode: entry.errorCode }
+    document.value = {
+      ...document.value, status: entry.status, indexedVersion: entry.indexedVersion, errorCode: entry.errorCode,
+      indexingAvailable: entry.indexingAvailable, hasSearchableContent: entry.hasSearchableContent, updatedAt: entry.updatedAt,
+    }
   }
 })
 
@@ -149,6 +154,23 @@ async function remove() {
   }
 }
 
+async function retryIndex() {
+  const current = document.value
+  if (!current || current.status !== 'failed' || archived.value || busy.value || !current.indexingAvailable) return
+  retrying.value = true
+  retryError.value = ''
+  try {
+    const { taskId } = await retryDocumentIndex(current.id, page.signal)
+    if (!page.signal.aborted) {
+      document.value = { ...current, taskId, status: 'queued', errorCode: null }
+    }
+  } catch (error) {
+    if (!page.signal.aborted) retryError.value = message(error, '无法重新索引，请重试。')
+  } finally {
+    retrying.value = false
+  }
+}
+
 function allowLeave() {
   return !dirty.value || window.confirm('有尚未保存的修改。确定离开并放弃这些修改吗？')
 }
@@ -193,10 +215,18 @@ void load()
           <p class="document-meta">版本 {{ document.contentVersion }} · {{ statusLabel[document.status] }}
             <span v-if="archived"> · 知识库已归档，只读</span>
           </p>
-          <p v-if="document.status === 'queued' && !document.indexingAvailable" class="document-meta">后台索引将在后续模块接入。</p>
-          <p v-if="task?.status === 'failed'" class="document-error" role="status">索引任务失败，正文仍可查看和编辑。</p>
+          <p v-if="['queued', 'failed'].includes(document.status) && !document.indexingAvailable" class="document-meta">后台索引暂不可用。</p>
+          <p v-if="document.status === 'ready' && !document.content.trim()" class="document-meta">无可检索内容。</p>
+          <p v-if="document.errorCode === 'DOCUMENT_INDEX_LIMIT_EXCEEDED'" class="document-error" role="status">
+            正文或标题超出索引长度限制，请缩短或拆分文档。
+          </p>
+          <p v-else-if="task?.status === 'failed' || document.status === 'failed'" class="document-error" role="status">
+            索引任务失败，正文仍可查看和编辑。
+          </p>
         </div>
         <div v-if="!archived" class="document-actions">
+          <el-button v-if="document.status === 'failed'" :loading="retrying" :disabled="busy || !document.indexingAvailable"
+            @click="retryIndex">重新索引</el-button>
           <el-button :disabled="busy" @click="deleteError = ''; showDelete = true">删除文档</el-button>
           <el-button v-if="!readOnly" type="primary" :loading="saving" :disabled="!dirty || busy || conflict" @click="save">保存</el-button>
         </div>
@@ -204,6 +234,7 @@ void load()
       <p v-if="dirty" class="document-meta save-state">有未保存的修改</p>
       <p v-if="feedback" class="save-state" role="status">{{ feedback }}</p>
       <p v-if="saveError" class="document-error save-state" role="alert">{{ saveError }}</p>
+      <p v-if="retryError" class="document-error save-state" role="alert">{{ retryError }}</p>
       <section v-if="conflict" class="conflict" aria-label="版本冲突">
         <p role="alert">服务器已有新版本。你的草稿已保留。</p>
         <el-button :loading="checkingLatest" @click="checkLatest()">查看服务器版本</el-button>

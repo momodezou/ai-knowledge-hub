@@ -1,12 +1,12 @@
 import { DelayedError, UnrecoverableError } from 'bullmq';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { DocumentTaskType } from '@ai-knowledge-hub/shared';
+import type { DocumentTaskError, DocumentTaskType } from '@ai-knowledge-hub/shared';
 import {
-  jobAttempts, leaseMs, parseDocumentJob, pollMs, type DocumentHandlers, type DocumentJob, type PublishDocumentResult,
+  jobAttempts, leaseMs, parseDocumentJob, PermanentDocumentTaskError, pollMs, type DocumentHandlers, type DocumentJob, type PublishDocumentResult,
 } from '../infrastructure/document-queue/handlers.js';
 import type { RunOutcome, TaskStore } from './task-store.js';
 
-export class PermanentDocumentTaskError extends Error {}
+export { PermanentDocumentTaskError } from '../infrastructure/document-queue/handlers.js';
 
 interface Execution {
   id?: string;
@@ -57,10 +57,12 @@ export class DocumentProcessor {
     const heartbeat = this.renew(job, claim.token, control, stopRenewal.signal);
     let publish: void | PublishDocumentResult = undefined;
     let failure: 'retry' | 'terminal' | undefined;
+    let reason: DocumentTaskError = 'DOCUMENT_TASK_FAILED';
     try {
       publish = await untilAborted(Promise.resolve().then(() => handler({ ...job, ownerId: claim.ownerId }, deadline)), deadline);
     } catch (error) {
       failure = error instanceof PermanentDocumentTaskError ? 'terminal' : 'retry';
+      if (error instanceof PermanentDocumentTaskError) reason = error.code;
     } finally {
       stopRenewal.abort();
       await heartbeat;
@@ -77,7 +79,7 @@ export class DocumentProcessor {
 
     const attempts = Math.min(delivery.opts.attempts ?? jobAttempts, jobAttempts);
     const terminal = failure === 'terminal' || delivery.attemptsMade + 1 >= attempts;
-    const outcome: RunOutcome = { status: terminal ? 'failed' : 'queued', reason: 'DOCUMENT_TASK_FAILED' };
+    const outcome: RunOutcome = { status: terminal ? 'failed' : 'queued', reason };
     let result;
     try { result = await this.store.finish(job, claim.token, outcome); }
     catch { throw new Error('Document task finalization unavailable.'); }

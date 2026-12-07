@@ -3,13 +3,14 @@ import { Inject, Provide } from '@midwayjs/core';
 import { appEnv } from '../config/env.js';
 import { ApiError } from '../errors/api-error.js';
 import { PrismaProvider } from '../infrastructure/database/prisma.provider.js';
-import { documentHandlers } from '../infrastructure/document-queue/handlers.js';
+import { isDocumentIndexConfigured } from '../infrastructure/document-queue/capability.js';
 
 function publicError(code: string | null): DocumentTaskError | null {
   switch (code) {
     case 'DOCUMENT_DISPATCH_FAILED':
     case 'DOCUMENT_JOB_LOST':
     case 'DOCUMENT_TASK_FAILED':
+    case 'DOCUMENT_INDEX_LIMIT_EXCEEDED':
       return code;
     default:
       return null;
@@ -34,7 +35,7 @@ export class DocumentTaskService {
     if (!row) throw new ApiError('TASK_NOT_FOUND');
     return {
       ...row, errorCode: publicError(row.errorCode),
-      processingAvailable: appEnv.documentQueueEnabled && documentHandlers.has(row.type),
+      processingAvailable: row.type === 'reindex_document' && isDocumentIndexConfigured(appEnv),
       createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
     };
   }

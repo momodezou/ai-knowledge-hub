@@ -34,7 +34,8 @@ export type DocumentSourceType = 'upload' | 'markdown_editor';
 export type DocumentStatus = 'pending_upload' | 'queued' | 'processing' | 'ready' | 'failed';
 export type AsyncTaskStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'superseded';
 export type DocumentTaskType = 'parse_document' | 'embed_document' | 'reindex_document' | 'summarize_document' | 'cleanup_document';
-export type DocumentTaskError = 'DOCUMENT_TASK_FAILED' | 'DOCUMENT_DISPATCH_FAILED' | 'DOCUMENT_JOB_LOST';
+export type DocumentTaskError = 'DOCUMENT_TASK_FAILED' | 'DOCUMENT_DISPATCH_FAILED' | 'DOCUMENT_JOB_LOST' |
+  'DOCUMENT_INDEX_LIMIT_EXCEEDED';
 
 export interface DocumentTask {
   id: string;
@@ -60,6 +61,7 @@ export interface DocumentMetadata {
   status: DocumentStatus;
   errorCode: string | null;
   indexingAvailable?: boolean;
+  hasSearchableContent?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -92,4 +94,28 @@ export interface SaveMarkdownDocumentRequest {
 
 export interface MarkdownWriteResponse extends DocumentMetadata {
   taskId: string;
+}
+
+export interface DocumentRetryResponse {
+  taskId: string;
+}
+
+export interface KnowledgeBaseSearchRequest {
+  query: string;
+  topK?: number;
+}
+
+export interface DocumentSearchHit {
+  chunkId: string;
+  documentId: string;
+  documentTitle: string;
+  contentVersion: number;
+  position: number;
+  content: string;
+  pageNumber: number | null;
+  similarity: number;
+}
+
+export interface KnowledgeBaseSearchResponse {
+  items: DocumentSearchHit[];
 }

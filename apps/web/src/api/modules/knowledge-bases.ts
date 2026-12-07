@@ -1,10 +1,18 @@
 import type {
   CreateKnowledgeBaseRequest, KnowledgeBase, KnowledgeBaseListQuery, KnowledgeBaseListResponse, UpdateKnowledgeBaseRequest,
+  KnowledgeBaseSearchRequest, KnowledgeBaseSearchResponse,
 } from '@ai-knowledge-hub/shared'
 import { http } from '@/api/http'
 import type { ApiResponse } from '@/types/http'
 
 const path = '/knowledge-bases'
+
+export async function searchKnowledgeBase(id: string, input: KnowledgeBaseSearchRequest, signal: AbortSignal) {
+  const response = await http.post<ApiResponse<KnowledgeBaseSearchResponse>>(
+    `${path}/${encodeURIComponent(id)}/search`, input, { signal },
+  )
+  return response.data.data
+}
 
 export async function getKnowledgeBase(id: string, signal: AbortSignal) {
   const response = await http.get<ApiResponse<KnowledgeBase>>(`${path}/${encodeURIComponent(id)}`, { signal })

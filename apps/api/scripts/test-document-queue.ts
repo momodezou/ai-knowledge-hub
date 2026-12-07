@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseEnv } from 'node:util';
 import { createPrismaClient } from '../src/infrastructure/database/prisma.factory.js';
 import type { DatabaseClient } from '../src/infrastructure/database/prisma.types.js';
-import { documentHandlers, queueName, type DocumentHandlers, type DocumentJob } from '../src/infrastructure/document-queue/handlers.js';
+import { queueName, type DocumentHandlers, type DocumentJob } from '../src/infrastructure/document-queue/handlers.js';
 import { createSessionToken, sessionTokenHash } from '../src/utils/session-token.js';
 import { createDocumentQueue, type QueueConfig } from '../src/worker/bullmq.js';
 import { startDocumentQueue } from '../src/worker/document-runtime.js';
@@ -20,12 +20,12 @@ function fixture() {
   };
 }
 
-async function targets(mode: string) {
+export async function readDocumentQueueTestTargets() {
   const env = parseEnv(await readFile(new URL('../../../.env', import.meta.url), 'utf8'));
   check([env.NODE_ENV, process.env.NODE_ENV].every(value => !value || ['development', 'local'].includes(value.trim())),
     'The integration requires development mode');
-  check([env.DOCUMENT_QUEUE_ENABLED, process.env.DOCUMENT_QUEUE_ENABLED].every(value => !value || value.trim() === 'false') &&
-    documentHandlers.size === 0, 'The normal document queue must remain disabled');
+  check([env.DOCUMENT_QUEUE_ENABLED, process.env.DOCUMENT_QUEUE_ENABLED].every(value => !value || value.trim() === 'false'),
+    'The normal document queue must remain disabled');
   const url = await readDevelopmentUrl({ verifyDirect: true });
   const direct = env.DIRECT_URL?.trim();
   check(direct && (!process.env.DIRECT_URL || process.env.DIRECT_URL.trim() === direct), 'Development direct URL mismatch');
@@ -34,41 +34,48 @@ async function targets(mode: string) {
   return {
     databaseUrl: url,
     directUrl: validateDevelopmentDirectUrl(direct),
-    redisUrl: validateRedisTestTarget(mode === '--dry-run' ? ['--development'] : process.argv.slice(2), { REDIS_URL: redisUrl }),
+    redisUrl: validateRedisTestTarget(['--development'], { REDIS_URL: redisUrl }),
+    env,
   };
 }
 
-async function verifyMigrationHistory(directUrl: string) {
+export async function assertMigrationHistory(db: DatabaseClient, expectedLast: string) {
   const directory = new URL('../prisma/migrations/', import.meta.url);
   const local = (await readdir(directory, { withFileTypes: true })).filter(entry => entry.isDirectory())
-    .map(entry => entry.name).sort();
-  check(local.at(-1) === '20261206000000_add_markdown_documents', 'Unexpected local migration history');
-  const direct = createPrismaClient({ databaseUrl: directUrl, pool: { max: 1, query_timeout: 10_000 } });
-  try {
-    const history = await direct.$queryRaw<Array<{ name: string; checksum: string; finished: boolean }>>`
-      SELECT migration_name AS name, checksum, finished_at IS NOT NULL AS finished
-      FROM public._prisma_migrations WHERE rolled_back_at IS NULL ORDER BY migration_name
-    `;
-    check(history.length === local.length, 'The Development database and local migration counts differ');
-    for (const [index, name] of local.entries()) {
-      const sql = await readFile(new URL(`${name}/migration.sql`, directory), 'utf8');
-      const normalized = sql.replace(/\r\n/g, '\n');
-      const checksums = [normalized, normalized.replace(/\n/g, '\r\n')].map(content => createHash('sha256').update(content).digest('hex'));
-      const applied = history[index];
-      check(applied.name === name && applied.finished && checksums.includes(applied.checksum),
-        `Development migration history differs at ${name}`);
-    }
-  } finally { await direct.$disconnect(); }
-  console.log(`Neon Development direct connection and ${local.length} migration checksums verified; connection closed.`);
+    .map(entry => entry.name).filter(name => name <= expectedLast).sort();
+  check(local.at(-1) === expectedLast, 'Unexpected local migration history');
+  const history = await db.$queryRaw<Array<{ name: string; checksum: string; finished: boolean }>>`
+    SELECT migration_name AS name, checksum, finished_at IS NOT NULL AS finished
+    FROM public._prisma_migrations WHERE rolled_back_at IS NULL ORDER BY migration_name
+  `;
+  check(history.length === local.length, 'The Development database and local migration counts differ');
+  for (const [index, name] of local.entries()) {
+    const sql = await readFile(new URL(`${name}/migration.sql`, directory), 'utf8');
+    const normalized = sql.replace(/\r\n/g, '\n');
+    const checksums = [normalized, normalized.replace(/\n/g, '\r\n')].map(content => createHash('sha256').update(content).digest('hex'));
+    const applied = history[index];
+    check(applied.name === name && applied.finished && checksums.includes(applied.checksum),
+      `Development migration history differs at ${name}`);
+  }
+  console.log(`Neon Development direct connection and ${local.length} migration checksums verified.`);
 }
 
-async function businessSnapshot(db: DatabaseClient, ownerId: string) {
+export async function verifyMigrationHistory(directUrl: string, expectedLast: string, connectionTimeoutMillis = 5_000) {
+  const direct = createPrismaClient({ databaseUrl: directUrl, pool: { max: 1, connectionTimeoutMillis, query_timeout: 10_000 } });
+  try {
+    await assertMigrationHistory(direct, expectedLast);
+  } finally { await direct.$disconnect(); }
+  console.log('Neon Development direct history connection released.');
+}
+
+export async function businessSnapshot(db: DatabaseClient, ownerId: string, otherOwnerId = ownerId) {
   // Return only aggregates. Include complete queue rows so timestamps and leases are also covered.
   const [summary] = await db.$queryRaw<Array<{ documents: number; tasks: number; outbox: number; pending: number; digest: string }>>`
     WITH documents_snapshot AS (
-      SELECT id, status, indexed_version, content_version, updated_at FROM documents WHERE owner_id <> ${ownerId}::uuid
+      SELECT id, status, indexed_version, content_version, updated_at FROM documents
+      WHERE owner_id NOT IN (${ownerId}::uuid, ${otherOwnerId}::uuid)
     ), tasks_snapshot AS (
-      SELECT * FROM async_tasks WHERE owner_id <> ${ownerId}::uuid
+      SELECT * FROM async_tasks WHERE owner_id NOT IN (${ownerId}::uuid, ${otherOwnerId}::uuid)
     ), outbox_snapshot AS (
       SELECT e.* FROM outbox_events e JOIN tasks_snapshot t ON t.id = e.task_id
     )
@@ -85,7 +92,7 @@ async function businessSnapshot(db: DatabaseClient, ownerId: string) {
   return summary;
 }
 
-async function beforeDeadline<T>(work: Promise<T>, message: string): Promise<T> {
+export async function beforeDeadline<T>(work: Promise<T>, message: string): Promise<T> {
   const control = new AbortController();
   try {
     return await Promise.race([work, sleep(60_000, undefined, { signal: control.signal }).then(() => {
@@ -255,13 +262,13 @@ export async function main() {
   const mode = process.argv[2];
   check(process.argv.length === 3 && (mode === '--dry-run' || mode === '--development'),
     'Pass --dry-run or --development to the isolated integration entry');
-  const { databaseUrl, directUrl, redisUrl } = await targets(mode);
+  const { databaseUrl, directUrl, redisUrl } = await readDocumentQueueTestTargets();
   const data = fixture();
   if (mode === '--dry-run') {
     console.log('Development target configuration and isolated fixture scope validated offline.');
     return;
   }
-  await verifyMigrationHistory(directUrl);
+  await verifyMigrationHistory(directUrl, '20261206000000_add_markdown_documents');
   await integration(databaseUrl, { redisUrl, prefix: data.prefix }, data);
   console.log('Development fixture queue and database connections released.');
 }

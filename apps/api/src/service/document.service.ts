@@ -1,5 +1,5 @@
 import type {
-  CreateMarkdownDocumentRequest, DocumentListResponse, DocumentMetadata, MarkdownContentResponse,
+  CreateMarkdownDocumentRequest, DocumentListResponse, DocumentMetadata, DocumentRetryResponse, MarkdownContentResponse,
   MarkdownWriteResponse, SaveMarkdownDocumentRequest,
 } from '@ai-knowledge-hub/shared';
 import { Inject, Provide } from '@midwayjs/core';
@@ -7,18 +7,19 @@ import { appEnv } from '../config/env.js';
 import { ApiError } from '../errors/api-error.js';
 import type { Document as DocumentRecord, Prisma } from '../generated/prisma/client.js';
 import { PrismaProvider } from '../infrastructure/database/prisma.provider.js';
-import { documentHandlers } from '../infrastructure/document-queue/handlers.js';
+import { assertDocumentChunkSchema, isDocumentIndexConfigured } from '../infrastructure/document-queue/capability.js';
 import type { DocumentFilters } from '../utils/document-validation.js';
 import { encodeResourceCursor, escapeLike } from '../utils/resource-query.js';
 
 type DocumentMetadataRecord = Omit<DocumentRecord, 'ownerId' | 'objectKey' | 'deletedAt'>;
 
-function toDocument(row: DocumentMetadataRecord): DocumentMetadata {
+function toDocument(row: DocumentMetadataRecord, hasSearchableContent?: boolean): DocumentMetadata {
   return {
     id: row.id, knowledgeBaseId: row.knowledgeBaseId, fileName: row.fileName, sourceType: row.sourceType,
     mimeType: row.mimeType, sizeBytes: row.sizeBytes, contentVersion: row.contentVersion,
     indexedVersion: row.indexedVersion, status: row.status, errorCode: row.errorCode,
-    indexingAvailable: appEnv.documentQueueEnabled && documentHandlers.has('reindex_document'),
+    indexingAvailable: isDocumentIndexConfigured(appEnv),
+    ...(hasSearchableContent === undefined ? {} : { hasSearchableContent }),
     createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
   };
 }
@@ -38,6 +39,10 @@ async function lockWritableKnowledgeBase(tx: Prisma.TransactionClient, ownerId: 
 async function stageMarkdownVersion(tx: Prisma.TransactionClient, document: DocumentRecord, content: string) {
   const { id: documentId, ownerId, contentVersion } = document;
   await tx.documentMarkdownVersion.create({ data: { documentId, contentVersion, content } });
+  return { ...toDocument(document), ...await enqueueReindex(tx, ownerId, documentId, contentVersion) };
+}
+
+async function enqueueReindex(tx: Prisma.TransactionClient, ownerId: string, documentId: string, contentVersion: number) {
   const task = await tx.asyncTask.create({
     data: { ownerId, resourceId: documentId, resourceVersion: contentVersion, type: 'reindex_document', status: 'queued' },
     select: { id: true },
@@ -45,7 +50,19 @@ async function stageMarkdownVersion(tx: Prisma.TransactionClient, document: Docu
   await tx.outboxEvent.create({
     data: { taskId: task.id, documentId, contentVersion, eventType: 'reindex_document', state: 'pending' },
   });
-  return { ...toDocument(document), taskId: task.id };
+  return { taskId: task.id };
+}
+
+async function countPublishedChunks(client: Prisma.TransactionClient, ownerId: string,
+  documents: readonly DocumentMetadataRecord[]) {
+  const versions = documents.filter(row => row.status === 'ready' && row.contentVersion === row.indexedVersion)
+    .map(row => ({ documentId: row.id, contentVersion: row.contentVersion }));
+  if (!versions.length) return new Map<string, boolean>();
+  const indexed = await client.documentMarkdownVersion.findMany({
+    where: { OR: versions, document: { is: { ownerId, deletedAt: null } } },
+    select: { documentId: true, _count: { select: { chunks: true } } },
+  });
+  return new Map(indexed.map(row => [row.documentId, row._count.chunks > 0]));
 }
 
 @Provide()
@@ -71,7 +88,11 @@ export class DocumentService {
       take: limit + 1,
     });
     const page = rows.slice(0, limit);
-    return { items: page.map(toDocument), nextCursor: rows.length > limit ? encodeResourceCursor(page[limit - 1]) : null };
+    const indexed = await countPublishedChunks(client, ownerId, page);
+    return {
+      items: page.map(row => toDocument(row, indexed.get(row.id))),
+      nextCursor: rows.length > limit ? encodeResourceCursor(page[limit - 1]) : null,
+    };
   }
 
   async createMarkdown(ownerId: string, knowledgeBaseId: string, input: CreateMarkdownDocumentRequest): Promise<MarkdownWriteResponse> {
@@ -86,7 +107,10 @@ export class DocumentService {
   }
 
   async get(ownerId: string, id: string): Promise<DocumentMetadata> {
-    return toDocument(await this.findOwned(this.prisma.client, ownerId, id));
+    const db = this.prisma.client;
+    const row = await this.findOwned(db, ownerId, id);
+    const indexed = await countPublishedChunks(db, ownerId, [row]);
+    return toDocument(row, indexed.get(row.id));
   }
 
   async getContent(ownerId: string, id: string): Promise<MarkdownContentResponse> {
@@ -129,6 +153,36 @@ export class DocumentService {
         throw new ApiError('DOCUMENT_VERSION_CONFLICT');
       }
       return stageMarkdownVersion(tx, updated, input.content);
+    }, { isolationLevel: 'ReadCommitted' });
+  }
+
+  async retry(ownerId: string, id: string): Promise<DocumentRetryResponse> {
+    return this.prisma.client.$transaction(async tx => {
+      const current = await this.findOwned(tx, ownerId, id);
+      await lockWritableKnowledgeBase(tx, ownerId, current.knowledgeBaseId);
+      const [locked] = await tx.$queryRaw<{ contentVersion: number; status: DocumentRecord['status'] }[]>`
+        SELECT content_version AS "contentVersion", status::text AS status FROM documents
+        WHERE id = ${id}::uuid AND owner_id = ${ownerId}::uuid AND knowledge_base_id = ${current.knowledgeBaseId}::uuid
+          AND deleted_at IS NULL FOR NO KEY UPDATE
+      `;
+      if (!locked) throw new ApiError('DOCUMENT_NOT_FOUND');
+      if (!isDocumentIndexConfigured(appEnv)) throw new ApiError('DOCUMENT_INDEX_UNAVAILABLE');
+      const { contentVersion } = locked;
+      const active = await tx.asyncTask.findFirst({
+        where: { ownerId, resourceId: id, resourceVersion: contentVersion,
+          type: { in: ['embed_document', 'reindex_document'] }, status: { in: ['queued', 'running'] } },
+        select: { id: true },
+      });
+      if (active) return { taskId: active.id };
+      if (locked.status !== 'failed') throw new ApiError('DOCUMENT_RETRY_NOT_ALLOWED');
+      const version = await tx.documentMarkdownVersion.findUnique({
+        where: { documentId_contentVersion: { documentId: id, contentVersion } }, select: { documentId: true },
+      });
+      if (!version) throw new ApiError('DOCUMENT_CONTENT_UNAVAILABLE');
+      try { await assertDocumentChunkSchema(tx); }
+      catch { throw new ApiError('DOCUMENT_INDEX_UNAVAILABLE'); }
+      await tx.document.update({ where: { id, ownerId }, data: { status: 'queued', errorCode: null } });
+      return enqueueReindex(tx, ownerId, id, contentVersion);
     }, { isolationLevel: 'ReadCommitted' });
   }
 

@@ -1,9 +1,11 @@
 import { LoggerFactory } from '@midwayjs/logger';
-import { documentHandlers } from '../infrastructure/document-queue/handlers.js';
+import { assertDocumentChunkSchema, isDocumentIndexConfigured } from '../infrastructure/document-queue/capability.js';
+import { SiliconFlowEmbeddingProvider } from '../infrastructure/embedding/provider.js';
 import { createPrismaClient } from '../infrastructure/database/prisma.factory.js';
 import { ProcessPrismaClient } from '../infrastructure/database/prisma-client.js';
 import { queuePrefix, startDocumentQueue } from './document-runtime.js';
 import { initializeWorkerPrisma, WorkerRuntime } from './runtime.js';
+import { createDocumentHandlers } from './reindex-document.js';
 
 async function main(): Promise<void> {
   const loggers = new LoggerFactory();
@@ -46,18 +48,21 @@ async function main(): Promise<void> {
       return;
     }
 
-    const { nodeEnv, databaseUrl, redisUrl, documentQueueEnabled } = appEnv;
-    if (!documentQueueEnabled || !documentHandlers.size || nodeEnv === 'test') {
-      logger.info('Document queue is inactive. Enable it after registering real handlers.');
+    const { nodeEnv, databaseUrl, redisUrl, embedding } = appEnv;
+    if (nodeEnv === 'test' || !isDocumentIndexConfigured(appEnv) || !databaseUrl || !redisUrl || !embedding) {
+      logger.info('Document queue is inactive. Check the queue switch, database, Redis and embedding configuration.');
       await stop('inactive');
       return;
     }
-    if (!databaseUrl || !redisUrl) throw new Error('Document queue configuration is incomplete.');
-
     logger.info('Worker starting (%s).', appEnv.nodeEnv);
-    runtime = new WorkerRuntime(register => {
+    runtime = new WorkerRuntime(async register => {
       const prisma = new ProcessPrismaClient(options => createPrismaClient({ ...options, pool: { query_timeout: 5_000 } }));
       initializeWorkerPrisma(register, databaseUrl, prisma);
+      try { await assertDocumentChunkSchema(prisma.client); }
+      catch { throw new Error('Document chunk migration is required before enabling the queue.'); }
+      if (stopping) return;
+      const provider = new SiliconFlowEmbeddingProvider(embedding, metrics => logger.info('Embedding call %j', metrics));
+      const documentHandlers = createDocumentHandlers(prisma.client, provider);
       startDocumentQueue(register, prisma.client, { redisUrl, prefix: queuePrefix(nodeEnv) }, documentHandlers,
         message => logger.warn('%s', message));
     });
@@ -66,7 +71,7 @@ async function main(): Promise<void> {
       logger.info('Worker initialized.');
     }
   } catch {
-    logger.error('Worker startup failed. Check the Worker environment and runtime configuration.');
+    logger.error('Worker startup failed. Check the database chunk migration and Worker configuration.');
     process.exitCode = 1;
     await stop('startup failure');
   }

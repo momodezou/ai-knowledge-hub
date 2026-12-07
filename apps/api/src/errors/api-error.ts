@@ -14,6 +14,10 @@ const apiErrors = {
   DOCUMENT_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '文档不存在' },
   DOCUMENT_CONTENT_UNAVAILABLE: { status: HttpStatus.CONFLICT, message: '当前文档没有可用的 Markdown 正文' },
   DOCUMENT_VERSION_CONFLICT: { status: HttpStatus.CONFLICT, message: '文档已有新版本，请先查看最新内容' },
+  DOCUMENT_RETRY_NOT_ALLOWED: { status: HttpStatus.CONFLICT, message: '仅可重试当前版本索引失败的文档' },
+  DOCUMENT_INDEX_UNAVAILABLE: { status: HttpStatus.SERVICE_UNAVAILABLE, message: '文档索引和语义搜索暂不可用，请检查模型、队列和数据库配置' },
+  EMBEDDING_SEARCH_FAILED: { status: HttpStatus.BAD_GATEWAY, message: '语义搜索暂时无法获取查询向量，请稍后重试' },
+  EMBEDDING_SEARCH_TIMEOUT: { status: HttpStatus.GATEWAY_TIMEOUT, message: '语义搜索超时，请重试' },
   TASK_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '文档任务不存在' },
   RATE_LIMITED: { status: HttpStatus.TOO_MANY_REQUESTS, message: '请稍后重试' },
   RATE_LIMITER_UNAVAILABLE: { status: HttpStatus.SERVICE_UNAVAILABLE, message: '登录暂不可用，请稍后重试' },
@@ -22,7 +26,7 @@ const apiErrors = {
 
 const detailFields = [
   'body', 'email', 'password', 'id', 'name', 'description', 'archive', 'query', 'search', 'status', 'cursor', 'limit',
-  'title', 'content', 'expectedContentVersion',
+  'title', 'content', 'expectedContentVersion', 'topK',
 ] as const;
 const detailReasons = [
   'required', 'invalid_type', 'invalid_format', 'too_short', 'too_long', 'local_part_too_long', 'unexpected_fields',

@@ -1,4 +1,4 @@
-import type { DocumentTaskType } from '@ai-knowledge-hub/shared';
+import type { DocumentTaskError, DocumentTaskType } from '@ai-knowledge-hub/shared';
 import type { Prisma } from '../../generated/prisma/client.js';
 
 export interface DocumentJob {
@@ -13,8 +13,9 @@ export type DocumentTaskHandler = (job: Readonly<DocumentJob & { ownerId: string
   Promise<void | PublishDocumentResult>;
 export type DocumentHandlers = ReadonlyMap<DocumentTaskType, DocumentTaskHandler>;
 
-// Register production handlers here when their result can be published in a fenced transaction.
-export const documentHandlers: DocumentHandlers = new Map();
+export class PermanentDocumentTaskError extends Error {
+  constructor(message: string, readonly code: DocumentTaskError = 'DOCUMENT_TASK_FAILED') { super(message); }
+}
 
 export const queueName = 'document-processing';
 export const leaseMs = 60_000;

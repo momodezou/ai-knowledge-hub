@@ -10,6 +10,7 @@
 - [2026-12-04 注册、登录、Session 与前端认证](daily/2026-12-04.md)
 - [2026-12-05 多标签页认证状态同步](daily/2026-12-05.md)
 - [2026-12-06 Task 6 知识库管理最终交付](daily/2026-12-06.md)
+- [2026-12-07 Task 9 文档向量与语义搜索](daily/2026-12-07.md)
 
 ## Architecture Decisions
 
@@ -24,6 +25,7 @@
 - [0007 登录限流使用独立 Redis 连接与原子预占](decisions/0007-login-rate-limiter.md)
 - [0008 独立限流密钥、账号锁定风险与代理边界](decisions/0008-auth-hardening.md)
 - [0009 Upstash Lua 兼容与限流计数器 TTL](decisions/0009-upstash-lua-counter-compatibility.md)
+- [0010 Markdown 向量索引与精确语义检索](decisions/0010-document-embedding-and-retrieval.md)
 
 ## Issues
 
@@ -38,5 +40,6 @@
 - [0007 注册集成测试清理未按本轮用户 ID 限定](issues/0007-registration-fixture-cleanup.md)（Resolved）
 - [0008 登录限流开发 Redis 真库验收](issues/0008-redis-rate-limit-integration.md)（Resolved）
 - [0009 生产反代客户端 IP 信任边界待确认](issues/0009-trusted-proxy-rollout.md)（Open）
+- [0010 Neon Development 直连偶发超时](issues/0010-neon-development-connection-timeouts.md)（Open）
 
 每次完成任务时更新对应的 daily。涉及决策或问题时更新已有记录，新增记录后补充本索引。日志只记录脱敏的证据，不保存凭据、完整连接串或用户私有数据。维护要求见 [开发规范](../AGENTS.md#12-开发日志维护)。
