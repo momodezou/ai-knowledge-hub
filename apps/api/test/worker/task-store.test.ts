@@ -16,14 +16,19 @@ const live: TaskContext = {
 
 function lockedFixture(work: TaskContext) {
   const updated: unknown[] = [];
+  const queries: string[] = [];
   const tx = {
-    async $queryRaw(statement: { sql?: string }) { return statement.sql ? [work] : [{ id: 'base' }]; },
+    async $queryRaw(statement: { sql?: string }) {
+      if (!statement.sql) return [{ id: 'base' }];
+      queries.push(statement.sql);
+      return [work];
+    },
     async $executeRaw() { return 0; },
     asyncTask: { async update({ data }: { data: unknown }) { updated.push(data); } },
     document: { async update() { throw new Error('Stale document status must not change.'); } },
   };
   const db = { async $transaction<T>(callback: (value: typeof tx) => Promise<T>) { return callback(tx); } };
-  return { store: new TaskStore(db as unknown as DatabaseClient), updated };
+  return { store: new TaskStore(db as unknown as DatabaseClient), updated, queries };
 }
 
 describe('Document execution state store', () => {
@@ -44,6 +49,7 @@ describe('Document execution state store', () => {
       let calls = 0;
       const token = work.runLeaseExpiresAt === now ? 'current-lease' : 'old-lease';
       assert.equal(await f.store.finish(job, token, { status: 'succeeded', publish: async () => { calls++; } }), 'lost');
+      assert.match(f.queries.at(-1) ?? '', /FOR NO KEY UPDATE OF d, t/);
       assert.equal(calls, 0);
       assert.equal(f.updated.length, 0);
     }

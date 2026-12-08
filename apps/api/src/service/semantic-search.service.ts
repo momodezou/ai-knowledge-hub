@@ -4,10 +4,12 @@ import type { ILogger } from '@midwayjs/logger';
 import { appEnv } from '../config/env.js';
 import { ApiError } from '../errors/api-error.js';
 import { Prisma } from '../generated/prisma/client.js';
+import type { AiCallContext } from '../infrastructure/ai-log-queue.js';
 import { PrismaProvider } from '../infrastructure/database/prisma.provider.js';
 import type { DatabaseClient } from '../infrastructure/database/prisma.types.js';
 import { isDocumentIndexConfigured } from '../infrastructure/document-queue/capability.js';
 import { EmbeddingError, SiliconFlowEmbeddingProvider, validateVector, type EmbeddingProvider } from '../infrastructure/embedding/provider.js';
+import { AiLogService } from './ai-log.service.js';
 
 export interface SemanticSearchInput {
   query: string;
@@ -33,7 +35,7 @@ export class SemanticSearch {
   constructor(private readonly db: DatabaseClient, private readonly provider?: EmbeddingProvider) {}
 
   async search(ownerId: string, knowledgeBaseId: string, input: SemanticSearchInput,
-    signal: AbortSignal): Promise<KnowledgeBaseSearchResponse> {
+    signal: AbortSignal, context: AiCallContext = { userId: ownerId }): Promise<KnowledgeBaseSearchResponse> {
     const base = await this.db.knowledgeBase.findUnique({
       where: { id: knowledgeBaseId, ownerId }, select: { archivedAt: true },
     });
@@ -51,7 +53,7 @@ export class SemanticSearch {
     }
     if (!candidates?.present) return { items: [] };
 
-    const vector = JSON.stringify(await this.embed(input.query, signal, this.provider));
+    const vector = JSON.stringify(await this.embed(input.query, signal, this.provider, context));
     const items = await this.db.$queryRaw<DocumentSearchHit[]>(Prisma.sql`
       SELECT c.id AS "chunkId", d.id AS "documentId", d.file_name AS "documentTitle",
         c.content_version AS "contentVersion", c.position, c.content, c.page_number AS "pageNumber",
@@ -62,12 +64,12 @@ export class SemanticSearch {
     return { items };
   }
 
-  private async embed(query: string, signal: AbortSignal, provider: EmbeddingProvider) {
+  private async embed(query: string, signal: AbortSignal, provider: EmbeddingProvider, context: AiCallContext) {
     if (signal.aborted) throw new ApiError('EMBEDDING_SEARCH_TIMEOUT');
     if (this.activeEmbeddings >= maximumConcurrentEmbeddings) throw new ApiError('RATE_LIMITED');
     this.activeEmbeddings += 1;
     try {
-      const vector = await provider.embedQuery(query, signal);
+      const vector = await provider.embedQuery(query, signal, context);
       signal.throwIfAborted();
       validateVector(vector);
       return vector;
@@ -87,16 +89,20 @@ export class SemanticSearch {
 @Scope(ScopeEnum.Singleton)
 export class SemanticSearchService {
   @Inject() prisma!: PrismaProvider;
+  @Inject() aiLogs!: AiLogService;
   @Logger() logger!: ILogger;
   private searcher?: SemanticSearch;
 
-  search(ownerId: string, knowledgeBaseId: string, input: SemanticSearchInput, signal: AbortSignal) {
+  search(ownerId: string, knowledgeBaseId: string, input: SemanticSearchInput, signal: AbortSignal, context?: AiCallContext) {
     if (!this.searcher) {
       const provider = appEnv.embedding && isDocumentIndexConfigured(appEnv)
-        ? new SiliconFlowEmbeddingProvider(appEnv.embedding, metrics => this.logger.info('Embedding call %j', metrics))
+        ? new SiliconFlowEmbeddingProvider(appEnv.embedding, (metrics, call) => {
+          this.logger.info('Embedding call %j', metrics);
+          this.aiLogs.observe('query_embedding', metrics, call);
+        })
         : undefined;
       this.searcher = new SemanticSearch(this.prisma.client, provider);
     }
-    return this.searcher.search(ownerId, knowledgeBaseId, input, signal);
+    return this.searcher.search(ownerId, knowledgeBaseId, input, signal, context);
   }
 }

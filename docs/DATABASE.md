@@ -20,7 +20,7 @@
 | `document_tags` | `document_id`, `tag_id`, `owner_id` | 文档与标签的多对多映射，复合约束确保同属一个用户 |
 | `async_tasks` | `id`, `owner_id`, `type`, `resource_id`, `resource_version`, `status`, `run_token`, `run_lease_expires_at`, `error_code`, `created_at`, `updated_at` | 保存业务任务状态。索引任务按文档、内容版本和任务类型限制最多一个 `queued` 或 `running` 任务。执行租约用于校验写入者 |
 | `outbox_events` | `id`, `task_id`, `event_type`, `document_id`, `content_version`, `state`, `attempt_count`, `next_attempt_at`, `lease_token`, `lease_expires_at`, `published_at`, `last_error_code`, `created_at`, `updated_at` | 每个任务一条事件，`task_id` 唯一。事件 ID 用作 BullMQ `jobId`。按状态和下次尝试时间索引待投递事件，并按租约到期时间索引可恢复事件 |
-| `ai_logs` | `id`, `user_id`, `request_id`, `task_id`, `message_id`, `model`, `operation`, `duration_ms`, `input_tokens`, `output_tokens`, `status`, `error_code`, `created_at` | 记录用量和诊断元数据。BullMQ 作业可关联 `task_id`，SSE 问答可关联 `message_id`，按用户、操作和日期统计 |
+| `ai_logs` | `id`, `user_id`, `request_id`, `task_id`, `message_id`, `model`, `operation`, `duration_ms`, `input_tokens`, `output_tokens`, `total_tokens`, `status`, `error_code`, `created_at` | 记录用量和诊断元数据。请求 ID 为应用生成的上游调用追踪 ID。BullMQ 作业可关联 `task_id`，问答可关联 `message_id` |
 | `audit_logs` | `id`, `actor_id`, `action`, `target_type`, `target_id`, `result`, `created_at` | 记录管理操作，按时间和操作者查询 |
 
 ## 生命周期与访问控制
@@ -72,6 +72,15 @@ Task 8 复用 Task 7 的表、索引和约束。Dispatcher 仅领取已注册处
 - Task 10 迁移 `20261207010000_add_rag_conversations` 建立对话、消息和引用表。消息角色的复合自引用外键保证助手问题属于同一对话。部分唯一索引限制每轮客户端 ID、每个问题的助手数量和每个对话的活跃生成。检查约束限定角色字段及状态组合，引用的复合外键仅接受完成的助手消息。对话排序和消息排序均使用毫秒精度时间与 UUID。 [迁移 SQL](../apps/api/prisma/migrations/20261207010000_add_rag_conversations/migration.sql)
 - 接受生成时，同一事务保存用户问题及带绝对截止时间的 `generating` 助手占位。成功事务依次锁知识库、对话、按 ID 排序的文档和分块，校验所有发送给模型的资料，然后写入正文、引用、终态与对话更新时间。取消、失败及超期回收均使用以 `generating` 为前提的条件更新。历史上下文只读取完整问答。引用展示根据授权范围实时查来源状态，保留历史标题和版本。
 - 2026-12-07，Neon Development 已应用 Task 10 唯一新增迁移。pooled 与 direct 身份、pgvector 0.8.7、五条迁移校验值以及 Prisma 迁移状态均通过复核。迁移前后分别保存脱敏行数与摘要。验证三张新增表、五个外键、五项 CHECK、三个部分唯一索引，并在真实库验证旧分块删除后引用的 `chunk_id` 置空且保留历史元数据。 [验收记录](../logs/daily/2026-12-07.md#task-10-真实-rag-集中验收)
+
+## Task 12 统计、用量与审计
+
+- 迁移 `20261208000000_add_statistics_and_admin_logs` 新增 `ai_logs` 和 `audit_logs`，并为用户、文档、消息及任务补充查询索引。历史迁移完整保留。 [迁移 SQL](../apps/api/prisma/migrations/20261208000000_add_statistics_and_admin_logs/migration.sql)
+- 用户统计按 `owner_id` 聚合。知识库包含归档，文档库存排除软删除，文档和提问趋势保留软删除前的活动。文档按 `(owner_id, created_at)` 限定日期，提问按 `(conversation_id, role, created_at)` 筛选。每条统计 SQL 一次返回该视图所需的数据库聚合结果。
+- 用户和审计列表分别按 `(created_at, id)` 倒序，失败任务按 `(updated_at, id)` 倒序。审计可用 `(actor_id, created_at, id)` 筛选分页。游标由 PostgreSQL 格式化成 UTC 六位小数和 UUID，比较时将原字符串绑定为 `timestamptz`。
+- 用量日志的 `request_id` 唯一。用户字段有外键，任务、消息均为可空外键，移除关联记录时置空。每条调用至多关联其中一种资源。用量字段允许空值，计数及耗时有非负约束。
+- 审计采用追加模式，操作者有用户外键。账号状态、Session 撤销和成功审计进行同一事务提交。相同状态请求返回 `no_change`，只读回目标状态。
+- 2026-12-08 已在 Neon Development 应用唯一新增迁移。六条迁移校验值和 Prisma 状态复核通过。确认新表的主键、外键和 CHECK 约束，以及 12 项新增索引。迁移前后 11 类既有业务表的行数和摘要一致。 [集中验收](../logs/daily/2026-12-08.md#task-122-真实集中验收)
 
 ## 向量与迁移
 

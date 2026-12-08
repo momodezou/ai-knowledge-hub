@@ -1,4 +1,5 @@
 import { LoggerFactory } from '@midwayjs/logger';
+import { AiLogQueue, writeAiLog } from '../infrastructure/ai-log-queue.js';
 import { assertDocumentChunkSchema, isDocumentIndexConfigured } from '../infrastructure/document-queue/capability.js';
 import { SiliconFlowEmbeddingProvider } from '../infrastructure/embedding/provider.js';
 import { createPrismaClient } from '../infrastructure/database/prisma.factory.js';
@@ -61,7 +62,13 @@ async function main(): Promise<void> {
       try { await assertDocumentChunkSchema(prisma.client); }
       catch { throw new Error('Document chunk migration is required before enabling the queue.'); }
       if (stopping) return;
-      const provider = new SiliconFlowEmbeddingProvider(embedding, metrics => logger.info('Embedding call %j', metrics));
+      const aiLogs = new AiLogQueue(row => writeAiLog(prisma.client, row),
+        (reason, count) => logger.warn('AI usage log dropped (%s, %d total).', reason, count));
+      register('AI usage log', () => aiLogs.close());
+      const provider = new SiliconFlowEmbeddingProvider(embedding, (metrics, context) => {
+        logger.info('Embedding call %j', metrics);
+        aiLogs.observe('document_embedding', metrics, context);
+      });
       const documentHandlers = createDocumentHandlers(prisma.client, provider);
       startDocumentQueue(register, prisma.client, { redisUrl, prefix: queuePrefix(nodeEnv) }, documentHandlers,
         message => logger.warn('%s', message));

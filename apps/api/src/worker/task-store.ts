@@ -57,7 +57,7 @@ async function readWork(tx: Prisma.TransactionClient, id: string, ownerId: strin
     JOIN documents d ON d.id = t.resource_id AND d.owner_id = t.owner_id
     JOIN knowledge_bases b ON b.id = d.knowledge_base_id AND b.owner_id = d.owner_id
     WHERE e.id = ${id}::uuid ${ownerId ? Prisma.sql`AND t.owner_id = ${ownerId}::uuid` : Prisma.empty}
-    ${lock ? Prisma.sql`FOR NO KEY UPDATE OF d FOR UPDATE OF t` : Prisma.empty}
+    ${lock ? Prisma.sql`FOR NO KEY UPDATE OF d, t` : Prisma.empty}
   `);
   return work;
 }
@@ -67,6 +67,7 @@ export async function lockTaskContext(tx: Prisma.TransactionClient, id: string, 
   if (!scope) return undefined;
   // Match document saving's lock order so archive and version changes serialize with publication.
   await tx.$queryRaw`SELECT id FROM knowledge_bases WHERE id = ${scope.knowledgeBaseId}::uuid AND owner_id = ${scope.ownerId}::uuid FOR SHARE`;
+  // State changes preserve task IDs and can coexist with the AI log foreign-key check.
   return readWork(tx, id, ownerId, true);
 }
 

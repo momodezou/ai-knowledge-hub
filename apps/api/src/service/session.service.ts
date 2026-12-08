@@ -65,15 +65,22 @@ export class SessionService {
       if (!user) {
         return false;
       }
-      const now = new Date();
-      if (user.status !== 'disabled') {
-        await tx.user.update({ where: { id: userId }, data: { status: 'disabled', updatedAt: now } });
-      }
-      await tx.session.updateMany({
-        where: { userId, revokedAt: null },
-        data: { revokedAt: now },
-      });
+      await this.disableLockedAccount(tx, userId, user.status);
       return true;
+    });
+  }
+
+  // The caller must hold the user row lock shared with start().
+  async disableLockedAccount(tx: Prisma.TransactionClient, userId: string, status: PublicUser['status']) {
+    const now = new Date();
+    if (status !== 'disabled') await tx.user.update({ where: { id: userId }, data: { status: 'disabled', updatedAt: now } });
+    await this.revokeAccountSessions(tx, userId, now);
+  }
+
+  async revokeAccountSessions(tx: Prisma.TransactionClient, userId: string, now = new Date()) {
+    await tx.session.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: now },
     });
   }
 

@@ -12,6 +12,7 @@
 - [2026-12-06 Task 6 知识库管理最终交付](daily/2026-12-06.md)
 - [2026-12-07 Task 9 文档向量交付](daily/2026-12-07.md#task-9-最终交付) · [Task 10 非流式 RAG 最终交付与 2026-12-08 复验](daily/2026-12-07.md#task-10-最终交付)
 - [2026-12-08 Task 11 SSE 流式问答最终交付](daily/2026-12-08.md#task-11-最终交付) · [离线验证](daily/2026-12-08.md#task-11-sse-流式智能问答) · [真实集中验收](daily/2026-12-08.md#task-11-真实集中验收)
+- [2026-12-08 Task 12.1 统计与管理员后台方案](daily/2026-12-08.md#task-121-统计与管理员后台方案) · [Task 12.2 离线实施](daily/2026-12-08.md#task-122-统计与管理员后台) · [真实集中验收](daily/2026-12-08.md#task-122-真实集中验收) · [最终交付](daily/2026-12-08.md#task-12-最终交付)
 
 ## Architecture Decisions
 
@@ -28,6 +29,7 @@
 - [0009 Upstash Lua 兼容与限流计数器 TTL](decisions/0009-upstash-lua-counter-compatibility.md)
 - [0010 Markdown 向量索引与精确语义检索](decisions/0010-document-embedding-and-retrieval.md)
 - [0011 非流式 RAG 与持久化生成生命周期](decisions/0011-rag-generating-turns.md)
+- [0012 用户统计、账号审计与 AI 用量日志](decisions/0012-statistics-and-admin-logging.md)
 
 ## Issues
 
@@ -44,5 +46,6 @@
 - [0009 生产反代客户端 IP 信任边界待确认](issues/0009-trusted-proxy-rollout.md)（Open）
 - [0010 Neon Development 直连偶发超时](issues/0010-neon-development-connection-timeouts.md)（Open）
 - [0011 Task 10 隔离验收清理复核](issues/0011-task10-fixture-cleanup.md)（Resolved）
+- [0012 Development Worker 索引发布事务超时](issues/0012-development-worker-index-publication.md)（Open）
 
 每次完成任务时更新对应的 daily。涉及决策或问题时更新已有记录，新增记录后补充本索引。日志只记录脱敏的证据，不保存凭据、完整连接串或用户私有数据。维护要求见 [开发规范](../AGENTS.md#12-开发日志维护)。

@@ -8,6 +8,7 @@ import { PrismaProvider } from './infrastructure/database/prisma.provider.js';
 import { LoginRedisProvider } from './infrastructure/redis/login-redis.provider.js';
 import { AuthRequestMiddleware } from './middleware/auth-request.middleware.js';
 import { MarkdownRequestMiddleware } from './middleware/markdown-request.middleware.js';
+import { AiLogService } from './service/ai-log.service.js';
 
 @Configuration({
   imports: [koa],
@@ -23,6 +24,9 @@ export class MainConfiguration {
 
   @Inject()
   loginRedis!: LoginRedisProvider;
+
+  @Inject()
+  aiLogs!: AiLogService;
 
   @Inject()
   koaFramework!: koa.Framework;
@@ -59,6 +63,11 @@ export class MainConfiguration {
       this.loginRedis?.close();
     } catch {
       this.app.getLogger().error('Login Redis resource cleanup failed.');
+    }
+    try {
+      await this.aiLogs.close();
+    } catch {
+      this.app.getLogger().error('AI usage log cleanup failed.');
     }
     try {
       await this.prismaProvider.close();

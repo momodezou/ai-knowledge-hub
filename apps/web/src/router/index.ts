@@ -17,6 +17,18 @@ export function createAppRouter(pinia: Pinia, history: RouterHistory = createWeb
         path: '/app', component: BasicLayout, meta: { requiresAuth: true },
         children: [
           { path: '', name: 'home', component: KnowledgeBases },
+          { path: 'statistics', name: 'statistics', component: () => import('@/views/Statistics/index.vue') },
+          { path: 'forbidden', name: 'forbidden', component: () => import('@/views/Admin/Forbidden.vue') },
+          {
+            path: 'admin', meta: { requiresAdmin: true },
+            component: () => import('@/views/Admin/AdminLayout.vue'),
+            children: [
+              { path: '', name: 'admin', component: () => import('@/views/Admin/Summary.vue') },
+              { path: 'users', name: 'admin-users', component: () => import('@/views/Admin/Users.vue') },
+              { path: 'tasks', name: 'admin-tasks', component: () => import('@/views/Admin/FailedTasks.vue') },
+              { path: 'audit-logs', name: 'admin-audit-logs', component: () => import('@/views/Admin/AuditLogs.vue') },
+            ],
+          },
           {
             path: 'knowledge-bases/:knowledgeBaseId/documents', name: 'documents', props: true,
             component: () => import('@/views/Documents/index.vue'),
@@ -40,6 +52,9 @@ export function createAppRouter(pinia: Pinia, history: RouterHistory = createWeb
     await auth.initialize()
     if (auth.status === 'anonymous' && to.meta.requiresAuth) {
       return { name: 'login', query: { redirect: to.fullPath } }
+    }
+    if (auth.status === 'authenticated' && to.meta.requiresAdmin && auth.user?.role !== 'admin') {
+      return { name: 'forbidden' }
     }
     if (auth.status === 'authenticated' && to.meta.guestOnly) {
       return returnToApp(router, to.query.redirect)

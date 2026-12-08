@@ -6,6 +6,10 @@ const apiErrors = {
   UNAUTHENTICATED: { status: HttpStatus.UNAUTHORIZED, message: '请先登录' },
   INVALID_ORIGIN: { status: HttpStatus.FORBIDDEN, message: '请求来源无效' },
   INVALID_CSRF_TOKEN: { status: HttpStatus.FORBIDDEN, message: '请求验证失败' },
+  ADMIN_REQUIRED: { status: HttpStatus.FORBIDDEN, message: '需要管理员权限' },
+  ADMIN_USER_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '账号不存在' },
+  ADMIN_SELF_DISABLE: { status: HttpStatus.CONFLICT, message: '不能停用自己的管理员账号' },
+  LAST_ACTIVE_ADMIN: { status: HttpStatus.CONFLICT, message: '必须保留至少一个正常管理员账号' },
   PAYLOAD_TOO_LARGE: { status: HttpStatus.PAYLOAD_TOO_LARGE, message: '请求体过大' },
   UNSUPPORTED_MEDIA_TYPE: { status: HttpStatus.UNSUPPORTED_MEDIA_TYPE, message: '不支持的请求媒体类型' },
   EMAIL_ALREADY_REGISTERED: { status: HttpStatus.CONFLICT, message: '邮箱已被注册' },
@@ -35,7 +39,7 @@ const apiErrors = {
 
 const detailFields = [
   'body', 'email', 'password', 'id', 'name', 'description', 'archive', 'query', 'search', 'status', 'cursor', 'limit',
-  'title', 'content', 'expectedContentVersion', 'topK', 'clientMessageId',
+  'title', 'content', 'expectedContentVersion', 'topK', 'clientMessageId', 'from', 'to', 'actorId', 'action',
 ] as const;
 const detailReasons = [
   'required', 'invalid_type', 'invalid_format', 'too_short', 'too_long', 'local_part_too_long', 'unexpected_fields',

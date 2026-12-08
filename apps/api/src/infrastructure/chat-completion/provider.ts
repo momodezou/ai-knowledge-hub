@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readEventStream } from '@ai-knowledge-hub/shared/sse';
+import type { AiCallContext } from '../ai-log-queue.js';
 import type { ChatCompletionConfig } from './config.js';
 
 export const chatConcurrency = 2;
@@ -40,8 +41,8 @@ export interface ChatCompletionMetrics extends ChatUsage {
 }
 
 export interface ChatCompletionProvider {
-  complete(messages: readonly ChatMessage[], signal: AbortSignal): Promise<ChatCompletion>;
-  stream?(messages: readonly ChatMessage[], signal: AbortSignal, onDelta: (delta: string) => void): Promise<ChatCompletion>;
+  complete(messages: readonly ChatMessage[], signal: AbortSignal, context?: AiCallContext): Promise<ChatCompletion>;
+  stream?(messages: readonly ChatMessage[], signal: AbortSignal, onDelta: (delta: string) => void, context?: AiCallContext): Promise<ChatCompletion>;
 }
 
 const emptyUsage: ChatUsage = { inputTokens: null, outputTokens: null, totalTokens: null };
@@ -151,18 +152,19 @@ function classifyStatus(status: number): ChatCompletionErrorCode {
 export class SiliconFlowChatProvider implements ChatCompletionProvider {
   private active = 0;
 
-  constructor(private readonly config: ChatCompletionConfig, private readonly observe: (metrics: ChatCompletionMetrics) => void,
+  constructor(private readonly config: ChatCompletionConfig, private readonly observe: (metrics: ChatCompletionMetrics, context?: AiCallContext) => void,
     private readonly request: typeof fetch = fetch, private readonly timeoutMs = chatTimeoutMs) {}
 
-  complete(messages: readonly ChatMessage[], signal: AbortSignal): Promise<ChatCompletion> {
-    return this.generate(messages, signal);
+  complete(messages: readonly ChatMessage[], signal: AbortSignal, context?: AiCallContext): Promise<ChatCompletion> {
+    return this.generate(messages, signal, context);
   }
 
-  stream(messages: readonly ChatMessage[], signal: AbortSignal, onDelta: (delta: string) => void): Promise<ChatCompletion> {
-    return this.generate(messages, signal, onDelta);
+  stream(messages: readonly ChatMessage[], signal: AbortSignal, onDelta: (delta: string) => void, context?: AiCallContext): Promise<ChatCompletion> {
+    return this.generate(messages, signal, context, onDelta);
   }
 
-  private async generate(messages: readonly ChatMessage[], signal: AbortSignal, onDelta?: (delta: string) => void): Promise<ChatCompletion> {
+  private async generate(messages: readonly ChatMessage[], signal: AbortSignal, context?: AiCallContext,
+    onDelta?: (delta: string) => void): Promise<ChatCompletion> {
     if (signal.aborted) throw new ChatCompletionError('aborted');
     if (this.active >= chatConcurrency) throw new ChatCompletionError('busy');
     const { provider, model, endpoint, apiKey } = this.config;
@@ -192,8 +194,8 @@ export class SiliconFlowChatProvider implements ChatCompletionProvider {
       const result = onDelta
         ? await readCompletionStream(response, model, combined, onDelta, reported => { usage = reported; })
         : parseCompletion(await response.json(), model);
-      combined.throwIfAborted();
       usage = result.usage;
+      combined.throwIfAborted();
       return result;
     } catch (cause) {
       error = signal.aborted ? 'aborted' : deadline.aborted ? 'timeout' : cause instanceof ChatCompletionError
@@ -201,7 +203,7 @@ export class SiliconFlowChatProvider implements ChatCompletionProvider {
       throw new ChatCompletionError(error);
     } finally {
       this.active -= 1;
-      this.observe({ provider, model, requestId, durationMs: Math.round(performance.now() - started), ...usage, error });
+      this.observe({ provider, model, requestId, durationMs: Math.round(performance.now() - started), ...usage, error }, context);
     }
   }
 }

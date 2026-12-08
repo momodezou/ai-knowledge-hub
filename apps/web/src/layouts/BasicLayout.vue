@@ -41,10 +41,12 @@ async function logout() {
     <div class="workspace frame">
       <aside class="sidebar">
         <nav aria-label="工作区">
-          <RouterLink class="library-link" :to="{ name: 'home' }">
+          <RouterLink class="library-link" :class="{ selected: $route.path.startsWith('/app/knowledge-bases/') }" :to="{ name: 'home' }">
             <span class="nav-icon" aria-hidden="true"></span>
             知识库
           </RouterLink>
+          <RouterLink class="workspace-link" :to="{ name: 'statistics' }">数据统计</RouterLink>
+          <RouterLink v-if="auth.user?.role === 'admin'" class="workspace-link" :class="{ selected: $route.meta.requiresAdmin }" :to="{ name: 'admin' }">管理后台</RouterLink>
         </nav>
       </aside>
       <el-main class="content">
@@ -118,17 +120,28 @@ async function logout() {
   padding-block-start: clamp(1.5rem, 4vw, 3rem);
 }
 
-.library-link {
+.sidebar nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.library-link, .workspace-link {
   display: flex;
   align-items: center;
   gap: 0.7rem;
   padding: 0.7rem 0.85rem;
   border-radius: 8px;
-  background: #e4eee4;
   color: #214934;
   font-size: 0.94rem;
   font-weight: 650;
   text-decoration: none;
+}
+
+.sidebar a:hover,
+.sidebar a.router-link-exact-active,
+.sidebar a.selected {
+  background: #e4eee4;
 }
 
 .nav-icon {
@@ -146,7 +159,7 @@ async function logout() {
     gap: 1.3rem;
   }
 
-  .library-link { width: fit-content; }
+  .sidebar nav { flex-flow: row wrap; }
 }
 
 @media (max-width: 520px) {

@@ -53,6 +53,24 @@
 | 统计 | `GET /stats/overview`, `GET /stats/activity` | 当前用户汇总与指定日期范围内的趋势 |
 | 管理端 | `GET /admin/users`, `PATCH /admin/users/{id}`, `GET /admin/stats`, `GET /admin/tasks`, `GET /admin/audit-logs` | 权限校验后提供账号管理、系统汇总、失败任务和审计 |
 
+### 统计与管理端（Task 12）
+
+| 接口 | 请求与响应 |
+| --- | --- |
+| `GET /stats/overview` | 当前用户的 `knowledgeBaseCount`、`documentCount`、`documentStatusCounts` 和 `questionCount` |
+| `GET /stats/activity` | 同传或同省略 `from`、`to`（`YYYY-MM-DD`）。返回 `from`、`to`、`timezone` 及 `items`，每项含 `date`、`questionCount`、`newDocumentCount` |
+| `GET /admin/stats` | 返回用户、正常和停用账号数、知识库和文档总数、文档与任务的状态计数和失败任务数 |
+| `GET /admin/users` | `search` 按邮箱片段搜索。列表返回 `id`、`email`、`role`、`status`、`createdAt` |
+| `PATCH /admin/users/{id}` | 只接受 `{ "status": "active" }` 或 `{ "status": "disabled" }`。返回 `{ user, result }` |
+| `GET /admin/tasks` | 仅返回失败任务。字段为 `id`、`type`、`status`、`resourceId`、`resourceVersion`、`errorCode`、`createdAt`、`updatedAt` |
+| `GET /admin/audit-logs` | 可按 `actorId` 和 `action`（`enable_user`、`disable_user`）筛选。字段为 `id`、`actorId`、`action`、`targetType`、`targetId`、`result`、`createdAt` |
+
+用户统计按当前 Session 所属用户聚合。知识库包含归档，文档库存排除软删除。累计及每日提问按已持久化的用户消息计数，历史新增趋势保留后来软删除的记录。趋势按 Asia/Shanghai 切日，默认含当天最近 30 天，最多 90 天。界面首尾日期均包含，查询使用左闭右开的时间区间并补零。
+
+管理接口要求有效 Session 和当前管理员角色，无有效 Session 返回 `401 UNAUTHENTICATED`，权限不足返回 `403 ADMIN_REQUIRED`。写请求同时校验 Origin 和 CSRF，目标账号缺失返回 `404 ADMIN_USER_NOT_FOUND`。账号已处于目标状态时直接返回 `no_change`。发生变更返回 `success` 并原子写入审计。自停返回 `409 ADMIN_SELF_DISABLE`，停用最后一个正常管理员返回 `409 LAST_ACTIVE_ADMIN`。审计记录只提供读取。
+
+管理列表沿用 `cursor` 和 `limit`（默认 20，最大 100），响应为 `{ items, nextCursor }`。用户和审计按创建时间倒序，失败任务按更新时间倒序，UUID 为第二排序键。游标保留数据库微秒精度，切换筛选后重新从第一页开始。列表仅返回公开字段。非法日期、筛选、分页参数或额外写入字段返回 `400 VALIDATION_ERROR`。
+
 文档解析、文档 Embedding、重新索引和 AI 文档总结使用 BullMQ 基础设施。Task 9 接入 Markdown 索引发布，业务队列默认关闭。使用 OSS 短时签名 URL 的上传与下载由后续阶段接入。
 
 `GET /health/ready` 在 PostgreSQL 和登录 Redis 均可用时返回 `200` 和 `data.status: "ready"`。任一依赖失败或达到探测截止时间时返回 `503` 和 `data.status: "not ready"`。下一次请求可以发起新探测。两种响应均包含 `requestId` 和 `Cache-Control: no-store`，响应不暴露依赖连接信息。

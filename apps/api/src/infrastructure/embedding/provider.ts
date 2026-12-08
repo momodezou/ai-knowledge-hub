@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { AiCallContext } from '../ai-log-queue.js';
 import { embeddingDimensions, type EmbeddingConfig } from './config.js';
 
 export const embeddingBatchSize = 8;
@@ -23,14 +24,16 @@ export interface EmbeddingMetrics {
   requestId: string;
   durationMs: number;
   inputs: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
   totalTokens: number | null;
   error: EmbeddingErrorCode | null;
 }
 
 export interface EmbeddingProvider {
   readonly modelId: string;
-  embedBatch(input: readonly string[], signal: AbortSignal): Promise<readonly (readonly number[])[]>;
-  embedQuery(input: string, signal: AbortSignal): Promise<readonly number[]>;
+  embedBatch(input: readonly string[], signal: AbortSignal, context?: AiCallContext): Promise<readonly (readonly number[])[]>;
+  embedQuery(input: string, signal: AbortSignal, context?: AiCallContext): Promise<readonly number[]>;
 }
 
 export function validateVector(value: unknown): asserts value is readonly number[] {
@@ -49,6 +52,12 @@ function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function tokenCount(value: unknown): number | null {
+  if (value == null) return null;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new EmbeddingError('invalid_response');
+  return value;
+}
+
 function parseResponse(value: unknown, count: number, model: string) {
   const { data, usage, model: returnedModel } = record(value);
   if (returnedModel !== model || !Array.isArray(data) || data.length !== count) {
@@ -63,11 +72,9 @@ function parseResponse(value: unknown, count: number, model: string) {
     validateVector(embedding);
     vectors[index] = embedding;
   }
-  const tokens = usage == null ? null : record(usage).total_tokens;
-  if (tokens !== null && (typeof tokens !== 'number' || !Number.isSafeInteger(tokens) || tokens < 0)) {
-    throw new EmbeddingError('invalid_response');
-  }
-  return { vectors, tokens };
+  const tokens = usage == null ? {} : record(usage);
+  return { vectors, usage: { inputTokens: tokenCount(tokens.prompt_tokens), outputTokens: tokenCount(tokens.completion_tokens),
+    totalTokens: tokenCount(tokens.total_tokens) } };
 }
 
 function classifyStatus(status: number): EmbeddingErrorCode {
@@ -81,17 +88,17 @@ export class SiliconFlowEmbeddingProvider implements EmbeddingProvider {
   readonly modelId: string;
 
   constructor(private readonly config: EmbeddingConfig,
-    private readonly observe: (metrics: EmbeddingMetrics) => void,
+    private readonly observe: (metrics: EmbeddingMetrics, context?: AiCallContext) => void,
     private readonly request: typeof fetch = fetch, private readonly timeoutMs = 10_000) {
     this.modelId = `${config.provider}:${config.model}`;
   }
 
-  async embedQuery(input: string, signal: AbortSignal) {
-    const [vector] = await this.embedBatch([input], signal);
+  async embedQuery(input: string, signal: AbortSignal, context?: AiCallContext) {
+    const [vector] = await this.embedBatch([input], signal, context);
     return vector;
   }
 
-  async embedBatch(input: readonly string[], signal: AbortSignal) {
+  async embedBatch(input: readonly string[], signal: AbortSignal, context?: AiCallContext) {
     if (signal.aborted) throw new EmbeddingError('aborted');
     if (input.length < 1 || input.length > embeddingBatchSize || input.some(text =>
       !text.trim() || !text.isWellFormed() || [...text].length > embeddingInputLimit)) {
@@ -103,7 +110,9 @@ export class SiliconFlowEmbeddingProvider implements EmbeddingProvider {
     const started = performance.now();
     const deadline = AbortSignal.timeout(this.timeoutMs);
     const combined = AbortSignal.any([signal, deadline]);
-    let totalTokens: number | null = null;
+    let usage: Pick<EmbeddingMetrics, 'inputTokens' | 'outputTokens' | 'totalTokens'> = {
+      inputTokens: null, outputTokens: null, totalTokens: null,
+    };
     let failure: EmbeddingErrorCode | null = null;
     try {
       const response = await this.request(endpoint, {
@@ -115,17 +124,17 @@ export class SiliconFlowEmbeddingProvider implements EmbeddingProvider {
         void response.body?.cancel().catch(() => undefined);
         throw new EmbeddingError(classifyStatus(response.status));
       }
-      const { vectors, tokens } = parseResponse(await response.json(), input.length, model);
+      const result = parseResponse(await response.json(), input.length, model);
+      usage = result.usage;
       combined.throwIfAborted();
-      totalTokens = tokens;
-      return vectors;
+      return result.vectors;
     } catch (error) {
       failure = signal.aborted ? 'aborted' : deadline.aborted ? 'timeout' :
         error instanceof EmbeddingError ? error.code : error instanceof SyntaxError ? 'invalid_response' : 'network';
       throw new EmbeddingError(failure);
     } finally {
       this.observe({ provider, model, requestId, durationMs: Math.round(performance.now() - started),
-        inputs: input.length, totalTokens, error: failure });
+        inputs: input.length, ...usage, error: failure }, context);
     }
   }
 }

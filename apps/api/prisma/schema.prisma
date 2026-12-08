@@ -67,6 +67,28 @@ enum MessageStatus {
   cancelled
 }
 
+enum AiOperation {
+  query_embedding
+  document_embedding
+  chat_completion
+}
+
+enum AiLogStatus {
+  success
+  failed
+  cancelled
+}
+
+enum AuditAction {
+  enable_user
+  disable_user
+}
+
+enum AuditResult {
+  success
+  no_change
+}
+
 model User {
   id             String          @id @db.Uuid
   email          String          @unique
@@ -77,7 +99,10 @@ model User {
   updatedAt      DateTime        @map("updated_at") @db.Timestamptz(6)
   sessions       Session[]
   knowledgeBases KnowledgeBase[]
+  aiLogs         AiLog[]
+  auditLogs      AuditLog[]
 
+  @@index([createdAt(sort: Desc), id(sort: Desc)], map: "users_admin_list_idx")
   @@map("users")
 }
 
@@ -120,6 +145,7 @@ model Document {
 
   @@unique([id, ownerId])
   @@index([knowledgeBaseId, ownerId, deletedAt, updatedAt(sort: Desc), id(sort: Desc)], map: "documents_list_idx")
+  @@index([ownerId, createdAt], map: "documents_owner_activity_idx")
   @@map("documents")
 }
 
@@ -185,10 +211,12 @@ model Message {
   replyTo              Message?          @relation("MessageReplies", fields: [conversationId, replyToMessageId, replyToRole], references: [conversationId, id, role], onDelete: NoAction, onUpdate: NoAction)
   replies              Message[]         @relation("MessageReplies")
   citations            MessageCitation[]
+  aiLogs               AiLog[]
 
   @@unique([conversationId, id, role])
   @@unique([id, role, status])
   @@index([conversationId, createdAt(sort: Desc), id(sort: Desc)], map: "messages_history_idx")
+  @@index([conversationId, role, createdAt], map: "messages_activity_idx")
   @@map("messages")
 }
 
@@ -226,8 +254,50 @@ model AsyncTask {
   updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
   document          Document        @relation(fields: [resourceId, ownerId], references: [id, ownerId])
   outboxEvent       OutboxEvent?
+  aiLogs            AiLog[]
 
+  @@index([status, updatedAt(sort: Desc), id(sort: Desc)], map: "async_tasks_admin_list_idx")
   @@map("async_tasks")
+}
+
+model AiLog {
+  id           String      @id @default(uuid()) @db.Uuid
+  userId       String      @map("user_id") @db.Uuid
+  requestId    String      @unique @map("request_id") @db.Uuid
+  taskId       String?     @map("task_id") @db.Uuid
+  messageId    String?     @map("message_id") @db.Uuid
+  model        String      @db.VarChar(160)
+  operation    AiOperation
+  durationMs   Int         @map("duration_ms")
+  inputTokens  Int?        @map("input_tokens")
+  outputTokens Int?        @map("output_tokens")
+  totalTokens  Int?        @map("total_tokens")
+  status       AiLogStatus
+  errorCode    String?     @map("error_code") @db.VarChar(64)
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  user         User        @relation(fields: [userId], references: [id])
+  task         AsyncTask?  @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  message      Message?    @relation(fields: [messageId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt(sort: Desc)], map: "ai_logs_user_time_idx")
+  @@index([taskId])
+  @@index([messageId])
+  @@map("ai_logs")
+}
+
+model AuditLog {
+  id         String      @id @default(uuid()) @db.Uuid
+  actorId    String      @map("actor_id") @db.Uuid
+  action     AuditAction
+  targetType String      @map("target_type") @db.VarChar(32)
+  targetId   String      @map("target_id") @db.Uuid
+  result     AuditResult
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  actor      User        @relation(fields: [actorId], references: [id])
+
+  @@index([createdAt(sort: Desc), id(sort: Desc)], map: "audit_logs_time_idx")
+  @@index([actorId, createdAt(sort: Desc), id(sort: Desc)], map: "audit_logs_actor_time_idx")
+  @@map("audit_logs")
 }
 
 model OutboxEvent {

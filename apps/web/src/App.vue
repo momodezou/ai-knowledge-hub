@@ -9,9 +9,11 @@ const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 
-watch([() => auth.status, () => route.fullPath], ([status]) => {
+watch([() => auth.status, () => route.fullPath, () => auth.user?.role], ([status, , role]) => {
   if (status === 'anonymous' && route.meta.requiresAuth) {
     void router.replace({ name: 'login', query: { redirect: route.fullPath } })
+  } else if (status === 'authenticated' && route.meta.requiresAdmin && role !== 'admin') {
+    void router.replace({ name: 'forbidden' })
   } else if (status === 'authenticated' && route.meta.guestOnly) {
     void router.replace(returnToApp(router, route.query.redirect))
   }

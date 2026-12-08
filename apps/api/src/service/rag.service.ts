@@ -3,11 +3,13 @@ import { Inject, Logger, Provide, Scope, ScopeEnum } from '@midwayjs/core';
 import type { ILogger } from '@midwayjs/logger';
 import { appEnv } from '../config/env.js';
 import { ApiError } from '../errors/api-error.js';
+import type { AiCallContext } from '../infrastructure/ai-log-queue.js';
 import {
   chatConcurrency, chatTimeoutMs, ChatCompletionError, SiliconFlowChatProvider, type ChatCompletionProvider,
 } from '../infrastructure/chat-completion/provider.js';
 import { PrismaProvider } from '../infrastructure/database/prisma.provider.js';
 import { readAskConversation } from '../utils/conversation-validation.js';
+import { AiLogService } from './ai-log.service.js';
 import { toMessage } from './conversation-data.js';
 import { generationAvailable } from './conversation.service.js';
 import { buildRagPrompt, insufficientEvidence, parseRagAnswer, previewRagAnswer, retrievalQuery, searchTopK, type RagAnswer } from './rag-context.js';
@@ -16,7 +18,7 @@ import { SemanticSearchService, type SemanticSearchInput } from './semantic-sear
 
 type State = Pick<RagState, 'authorize' | 'reserve' | 'history' | 'publish' | 'settle'>;
 type Search = (ownerId: string, knowledgeBaseId: string, input: SemanticSearchInput,
-  signal: AbortSignal) => Promise<KnowledgeBaseSearchResponse>;
+  signal: AbortSignal, context?: AiCallContext) => Promise<KnowledgeBaseSearchResponse>;
 type Models = { embeddingId: string; chat: ChatCompletionProvider };
 
 export interface RagProgress {
@@ -83,18 +85,19 @@ export class RagEngine {
       }
       const deadline = AbortSignal.timeout(Math.max(0, Math.min(chatTimeoutMs, +turn.deadline - Date.now())));
       const signal = AbortSignal.any([client, deadline]);
+      const context = { userId: ownerId, messageId: turn.assistant.id, deadline };
       try {
         signal.throwIfAborted();
         progress?.start({ userMessage: toMessage(turn.user), assistantMessage: toMessage(turn.assistant) });
         const history = await abortable(signal, () => this.state.history(turn));
         const result = await abortable(signal, () => this.search(ownerId, turn.knowledgeBaseId,
-          { query: retrievalQuery(input.content, history), topK: searchTopK }, signal));
+          { query: retrievalQuery(input.content, history), topK: searchTopK }, signal, context));
         const { messages, sources } = buildRagPrompt(input.content, history, result.items);
         let answer: RagAnswer = { content: insufficientEvidence, citations: [] };
         if (sources.length) {
           const completion = await abortable(signal, () => stream && progress
-            ? stream(messages, signal, previewRagAnswer(delta => { if (!signal.aborted) progress.delta(delta); }))
-            : models.chat.complete(messages, signal));
+            ? stream(messages, signal, previewRagAnswer(delta => { if (!signal.aborted) progress.delta(delta); }), context)
+            : models.chat.complete(messages, signal, context));
           answer = parseRagAnswer(completion.content, sources);
         }
         signal.throwIfAborted();
@@ -114,6 +117,7 @@ export class RagEngine {
 @Scope(ScopeEnum.Singleton)
 export class RagService {
   @Inject() prisma!: PrismaProvider;
+  @Inject() aiLogs!: AiLogService;
   @Inject() semanticSearch!: SemanticSearchService;
   @Logger() logger!: ILogger;
   private engine?: RagEngine;
@@ -123,7 +127,10 @@ export class RagService {
       const { chatCompletion, embedding } = appEnv;
       const models = generationAvailable() && chatCompletion && embedding ? {
         embeddingId: `${embedding.provider}:${embedding.model}`,
-        chat: new SiliconFlowChatProvider(chatCompletion, metrics => this.logger.info('Chat completion %j', metrics)),
+        chat: new SiliconFlowChatProvider(chatCompletion, (metrics, call) => {
+          this.logger.info('Chat completion %j', metrics);
+          this.aiLogs.observe('chat_completion', metrics, call);
+        }),
       } : undefined;
       this.engine = new RagEngine(new RagState(this.prisma.client), this.semanticSearch.search.bind(this.semanticSearch), () => models);
     }

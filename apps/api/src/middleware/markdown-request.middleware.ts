@@ -13,12 +13,14 @@ const searchPath = /^\/api\/v1\/knowledge-bases\/[^/]+\/search\/?$/;
 const conversationCollections = /^\/api\/v1\/knowledge-bases\/[^/]+\/conversations\/?$/;
 const conversationDetail = /^\/api\/v1\/conversations\/[^/]+\/?$/;
 const conversationMessages = /^\/api\/v1\/conversations\/[^/]+\/messages(?:\/stream)?\/?$/;
+const adminUser = /^\/api\/v1\/admin\/users\/[^/]+\/?$/;
 
 @Middleware()
 export class MarkdownRequestMiddleware {
   resolve() {
     return (ctx: Context, next: NextFunction) => {
-      if ((ctx.method === 'POST' && createPath.test(ctx.path)) || (ctx.method === 'PATCH' && savePath.test(ctx.path))) {
+      if ((ctx.method === 'POST' && createPath.test(ctx.path)) ||
+        (ctx.method === 'PATCH' && (savePath.test(ctx.path) || adminUser.test(ctx.path)))) {
         ctx.disableBodyParser = true;
       }
       if (ctx.method === 'POST' && searchPath.test(ctx.path)) {

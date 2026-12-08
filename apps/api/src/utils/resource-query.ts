@@ -17,7 +17,7 @@ export function readObject(value: unknown, keys: string[]): Record<string, unkno
   return value as Record<string, unknown>;
 }
 
-export function readResourceId(value: string, field: 'id' | 'clientMessageId' = 'id'): string {
+export function readResourceId(value: string, field: 'id' | 'clientMessageId' | 'actorId' = 'id'): string {
   if (!uuid.test(value)) invalid(field);
   return value.toLowerCase();
 }

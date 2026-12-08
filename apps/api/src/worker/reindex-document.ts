@@ -8,7 +8,7 @@ import { EmbeddingError, embeddingBatchSize, validateVector, type EmbeddingProvi
 import { chunkMarkdown, MarkdownChunkLimitError } from '../service/markdown-chunks.js';
 
 function reindexDocument(db: DatabaseClient, provider: EmbeddingProvider): DocumentTaskHandler {
-  return async ({ documentId, contentVersion, ownerId }, signal) => {
+  return async ({ documentId, contentVersion, ownerId, taskId }, signal) => {
     signal.throwIfAborted();
     const version = await db.documentMarkdownVersion.findUnique({
       where: {
@@ -25,7 +25,7 @@ function reindexDocument(db: DatabaseClient, provider: EmbeddingProvider): Docum
       for (let start = 0; start < chunks.length; start += embeddingBatchSize) {
         signal.throwIfAborted();
         const batch = chunks.slice(start, start + embeddingBatchSize);
-        const vectors = await provider.embedBatch(batch.map(chunk => chunk.content), signal);
+        const vectors = await provider.embedBatch(batch.map(chunk => chunk.content), signal, { userId: ownerId, taskId });
         if (vectors.length !== batch.length) throw new EmbeddingError('invalid_response');
         for (const [index, chunk] of batch.entries()) {
           const vector = vectors[index];

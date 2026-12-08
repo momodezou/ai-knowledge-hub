@@ -1,0 +1,26 @@
+.management-page { display: grid; min-width: 0; gap: 1rem; }
+.management-page :is(h1, h2, h3, p) { margin: 0; }
+.management-page h2 { font-size: 1.2rem; }
+.management-page h3 { font-size: 1rem; }
+.management-panel { display: grid; min-width: 0; gap: .85rem; padding: 1.1rem; border: 1px solid var(--color-border); border-radius: 9px; background: var(--color-surface); }
+.management-metrics, .management-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr)); gap: .7rem; margin: 0; }
+.management-metrics > div, .management-counts > div { min-width: 0; padding: .65rem .8rem; border: 1px solid var(--color-border); border-radius: 7px; }
+.management-metrics dd, .management-counts dd { margin: .2rem 0 0; color: var(--color-accent); font-weight: 650; font-variant-numeric: tabular-nums; }
+.management-metrics dd { font-size: 1.45rem; }
+.management-muted, .management-empty, .management-metrics dt { color: var(--color-muted); }
+.management-empty { padding-block: .7rem; }
+.management-filters, .management-links { display: flex; align-items: end; flex-wrap: wrap; gap: .65rem; }
+.management-filters label { display: grid; gap: .3rem; max-width: 100%; font-size: .9rem; }
+.management-filters :is(input, select) { min-width: 0; max-width: 100%; padding: .38rem .45rem; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surface); color: var(--color-text); font: inherit; }
+.management-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); gap: 1rem; }
+.management-charts > section { min-width: 0; }
+.management-links a { padding: .4rem .6rem; border-radius: 6px; color: var(--color-text); }
+.management-links a.router-link-exact-active { background: #e4eee4; color: #214934; font-weight: 650; }
+.management-table { max-width: 100%; overflow-x: auto; }
+.management-table table { width: 100%; border-collapse: collapse; text-align: left; font-size: .9rem; }
+.management-table :is(th, td) { padding: .6rem; border-bottom: 1px solid var(--color-border); overflow-wrap: anywhere; }
+.management-table :is(th, td):last-child { min-width: 5.5rem; }
+@media (max-width: 680px) {
+  .management-panel { padding: .85rem; }
+  .management-table table { min-width: 31rem; }
+}

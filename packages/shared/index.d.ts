@@ -37,6 +37,67 @@ export type DocumentTaskType = 'parse_document' | 'embed_document' | 'reindex_do
 export type DocumentTaskError = 'DOCUMENT_TASK_FAILED' | 'DOCUMENT_DISPATCH_FAILED' | 'DOCUMENT_JOB_LOST' |
   'DOCUMENT_INDEX_LIMIT_EXCEEDED';
 
+export interface StatisticsOverview {
+  knowledgeBaseCount: number;
+  documentCount: number;
+  questionCount: number;
+  documentStatusCounts: Record<DocumentStatus, number>;
+}
+
+export interface StatisticsActivity {
+  from: string;
+  to: string;
+  timezone: 'Asia/Shanghai';
+  items: { date: string; questionCount: number; newDocumentCount: number }[];
+}
+
+export interface AdminStatistics {
+  userCount: number;
+  activeUserCount: number;
+  disabledUserCount: number;
+  knowledgeBaseCount: number;
+  documentCount: number;
+  documentStatusCounts: Record<DocumentStatus, number>;
+  taskStatusCounts: Record<AsyncTaskStatus, number>;
+  failedTaskCount: number;
+}
+
+export interface AdminUser {
+  id: string;
+  email: string;
+  role: 'user' | 'admin';
+  status: 'active' | 'disabled';
+  createdAt: string;
+}
+
+export interface AdminUserStatusResult {
+  user: AdminUser;
+  result: 'success' | 'no_change';
+}
+
+export interface AdminFailedTask {
+  id: string;
+  type: DocumentTaskType;
+  resourceId: string;
+  resourceVersion: number;
+  status: 'failed';
+  errorCode: DocumentTaskError | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AdminAuditAction = 'enable_user' | 'disable_user';
+
+export interface AdminAuditEntry {
+  id: string;
+  actorId: string;
+  action: AdminAuditAction;
+  targetType: 'user';
+  targetId: string;
+  result: AdminUserStatusResult['result'];
+  createdAt: string;
+}
+
 export interface DocumentTask {
   id: string;
   type: DocumentTaskType;

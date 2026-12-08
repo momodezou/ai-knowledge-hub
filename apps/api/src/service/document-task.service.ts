@@ -5,7 +5,7 @@ import { ApiError } from '../errors/api-error.js';
 import { PrismaProvider } from '../infrastructure/database/prisma.provider.js';
 import { isDocumentIndexConfigured } from '../infrastructure/document-queue/capability.js';
 
-function publicError(code: string | null): DocumentTaskError | null {
+export function publicTaskError(code: string | null): DocumentTaskError | null {
   switch (code) {
     case 'DOCUMENT_DISPATCH_FAILED':
     case 'DOCUMENT_JOB_LOST':
@@ -34,7 +34,7 @@ export class DocumentTaskService {
     });
     if (!row) throw new ApiError('TASK_NOT_FOUND');
     return {
-      ...row, errorCode: publicError(row.errorCode),
+      ...row, errorCode: publicTaskError(row.errorCode),
       processingAvailable: row.type === 'reindex_document' && isDocumentIndexConfigured(appEnv),
       createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
     };
