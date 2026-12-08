@@ -191,6 +191,15 @@ Task 5.2R-Fix 增加 pg 本地协议替身测试，验证挂起查询后的连�
 - 用户确认桌面浏览器人工验收全部通过。验收涵盖从文档页进入问答、创建和管理对话、多轮问答、引用导航、刷新恢复、依据不足、停止与重新提问，以及归档历史和来源变更。Task 10 阶段验收完成。 [浏览器验收步骤](DEPLOYMENT.md#task-10-rag-验收)
 - 2026-12-08 最终离线复验通过。根目录 `pnpm test` 通过 API 305 项和 Web 64 项，API、Worker、Web TypeScript 检查、根目录 `pnpm build`、Prisma Schema 校验及 Git 空白检查通过。 [最终交付记录](../logs/daily/2026-12-07.md#task-10-最终交付)
 
+## Task 11 流式 RAG
+
+- Provider 使用 Fetch 和流替身验证 UTF-8 分片和连续帧、`finish_reason`、`[DONE]`、模型异常、非正常关闭、超时与取消。真实上游未报告的用量保留为空。
+- API 通过本机 HTTP 和进程内 PostgreSQL 验证 Session、Origin、CSRF、跨用户拒绝及两个入口共用的去重与并发门禁。测试在增量发送后读取占位，确认正文和引用为空，再验证 `message.done` 对应的事务结果可立即读回。引用非法、文档版本变化及引用写入事务回滚时只收到一个终止错误。主动停止或关闭响应连接会取消模型并保留已结算的状态。
+- Web 使用 SSE 字节流替身验证 LF、CRLF 和 CR、多个合并事件、跨分片中文、未完成帧和中途取消。页面验证单次 POST、纯文本预览、终态 Markdown 和引用、停止和换页、断线后查询已持久化回答、错误反馈及刷新恢复。
+- 最终离线复验使用独立 pnpm 12.17.0。根目录 `pnpm test` 通过 API 312 项和 Web 70 项。API、Worker、Web TypeScript 检查、Prisma Schema 校验及根目录 `pnpm build` 均通过。
+- 2026-12-08 集中验收在隔离 HTTP API、真实 SiliconFlow 和 Neon Development 上通过，真实模型调用 2 次。正常流含中文增量、`stop` 和 `[DONE]`，第二连接在完成事件后读回正文与引用。主动取消中断真实上游，数据库保留取消终态。引用写入回滚和来源版本变化使用模型替身在真库验证，业务摘要一致，测试记录零残留。 [集中验收记录](../logs/daily/2026-12-08.md#task-11-真实集中验收)
+- 用户确认桌面浏览器人工验收全部通过。Task 11 阶段验收完成。 [最终交付](../logs/daily/2026-12-08.md#task-11-最终交付)
+
 ## 验收标准
 
 - Day 1 检查根文件、工作区匹配规则、Node.js 版本声明、文档链接、Git 忽略规则和设计一致性。应用接入后运行 `pnpm typecheck`、`pnpm lint`、`pnpm test` 和 `pnpm build`，云环境验收运行 `pnpm check:infra`。各入口接入阶段见 [15 天开发计划](DEVELOPMENT_PLAN.md)。

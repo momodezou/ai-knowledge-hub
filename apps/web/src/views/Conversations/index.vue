@@ -26,7 +26,7 @@ const title = ref('')
 const selectedId = props.conversationId
 const query = useConversationMessages(selectedId, () => { void updateTitle() })
 const {
-  messages, draft, loading: messagesLoading, loaded, loadError, sendError, cursor, post, busy, active, pending, confirming,
+  messages, draft, loading: messagesLoading, loaded, loadError, sendError, preview, cursor, post, busy, active, pending, confirming,
 } = query
 const archived = computed(() => Boolean(knowledgeBase.value?.archivedAt || conversation.value?.archivedAt))
 const canAsk = computed(() => !!conversation.value?.generationAvailable && !archived.value && loaded.value && !busy.value)
@@ -216,7 +216,10 @@ onScopeDispose(() => page.abort())
               <strong>{{ item.role === 'user' ? '你' : '助手' }}</strong>
               <p v-if="item.role === 'user'" class="question">{{ item.content }}</p>
               <MarkdownPreview v-else-if="item.status === 'completed' && item.content" :content="item.content" />
-              <p v-else-if="item.status === 'generating'" role="status">正在生成回答…</p>
+              <template v-else-if="item.status === 'generating'">
+                <p role="status">正在生成回答…</p>
+                <p v-if="preview && active?.id === item.id" class="answer-preview">{{ preview }}</p>
+              </template>
               <template v-else>
                 <p>{{ item.status === 'cancelled' ? '生成已取消。' : failureMessages[item.errorCode ?? ''] ?? '未能生成完整回答。' }}</p>
                 <el-button v-if="!archived && questionFor(item)" :disabled="busy" @click="query.retryQuestion(questionFor(item))">重新提问</el-button>
@@ -282,7 +285,7 @@ onScopeDispose(() => page.abort())
 .messages { display: grid; gap: 0.75rem; }
 .message { padding: 0.7rem 0.9rem; border: 1px solid var(--color-border); border-radius: 8px; min-width: 0; overflow-wrap: anywhere; }
 .message.user { background: #edf3eb; margin-inline-start: clamp(0rem, 4vw, 2rem); }
-.question { white-space: pre-wrap; }
+.question, .answer-preview { white-space: pre-wrap; }
 .citations { display: grid; gap: 0.4rem; border-block-start: 1px solid var(--color-border); padding-block-start: 0.5rem; }
 .citations small { display: block; color: var(--color-muted); }
 .composer { display: grid; gap: 0.55rem; border-block-start: 1px solid var(--color-border); padding-block-start: 0.8rem; }

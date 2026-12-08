@@ -37,6 +37,17 @@ function retryAfterSeconds(header: unknown): number | undefined {
   return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined
 }
 
+function responseError(data: ApiErrorResponse | undefined, status: number, retryAfter: unknown): HttpError {
+  const problem = data?.error
+  return new HttpError(typeof problem?.message === 'string' ? problem.message : '请求失败，请稍后重试', {
+    code: typeof problem?.code === 'string' ? problem.code : 'HTTP_ERROR',
+    status,
+    requestId: typeof data?.requestId === 'string' ? data.requestId : undefined,
+    details: problem?.details,
+    retryAfterSeconds: status === 429 ? retryAfterSeconds(retryAfter) : undefined,
+  })
+}
+
 function normalizeError(error: unknown): HttpError {
   if (!axios.isAxiosError<ApiErrorResponse>(error)) {
     return new HttpError('请求无法完成', { code: 'UNEXPECTED_ERROR' })
@@ -44,19 +55,10 @@ function normalizeError(error: unknown): HttpError {
 
   if (error.response) {
     const { data, status } = error.response
-    const problem = data?.error
-    const message = typeof problem?.message === 'string' ? problem.message : '请求失败，请稍后重试'
     const retryAfter = status === 429
       ? Object.entries(error.response.headers).find(([name]) => name.toLowerCase() === 'retry-after')?.[1]
       : undefined
-
-    return new HttpError(message, {
-      code: typeof problem?.code === 'string' ? problem.code : 'HTTP_ERROR',
-      status,
-      requestId: typeof data?.requestId === 'string' ? data.requestId : undefined,
-      details: problem?.details,
-      retryAfterSeconds: retryAfterSeconds(retryAfter),
-    })
+    return responseError(data, status, retryAfter)
   }
 
   switch (error.code) {
@@ -100,6 +102,26 @@ export function connectHttpAuth(next: HttpAuth): () => void {
   return () => {
     if (auth === next) auth = undefined
   }
+}
+
+export async function postEventStream(path: string, input: unknown, signal: AbortSignal): Promise<Response> {
+  const owner = auth
+  const session = owner?.snapshot()
+  const headers = new Headers({ Accept: 'text/event-stream', 'Content-Type': 'application/json' })
+  if (session?.csrfToken) headers.set('X-CSRF-Token', session.csrfToken)
+  const response = await fetch(`${apiBase}${path}`, {
+    method: 'POST', credentials: 'same-origin', mode: 'same-origin', redirect: 'error',
+    headers, body: JSON.stringify(input), signal,
+  })
+  if (response.ok) return response
+
+  const data = await response.json().catch(() => undefined) as ApiErrorResponse | undefined
+  signal.throwIfAborted()
+  const problem = responseError(data, response.status, response.headers.get('Retry-After'))
+  if (problem.status === 401 && problem.code === 'UNAUTHENTICATED' && owner && owner === auth && session) {
+    owner.expire(session.revision)
+  }
+  throw problem
 }
 
 http.interceptors.request.use((config) => {

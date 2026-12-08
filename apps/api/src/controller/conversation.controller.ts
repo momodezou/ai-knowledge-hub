@@ -5,6 +5,7 @@ import { AuthenticationMiddleware, getAuthenticatedSession } from '../middleware
 import { readMarkdownJson } from '../middleware/markdown-request.middleware.js';
 import { ConversationService } from '../service/conversation.service.js';
 import { RagService } from '../service/rag.service.js';
+import { streamConversation } from '../utils/conversation-stream.js';
 import { readAskConversation, readConversationPage, readConversationTitle } from '../utils/conversation-validation.js';
 import { readResourceId } from '../utils/resource-query.js';
 
@@ -82,5 +83,13 @@ export class ConversationController {
     } finally {
       this.ctx.res.off('close', cancel);
     }
+  }
+
+  @Post('/:id/messages/stream')
+  async askStream(@Param('id') id: string) {
+    const { user } = getAuthenticatedSession(this.ctx);
+    const conversationId = readResourceId(id);
+    const input = readAskConversation(await readMarkdownJson(this.ctx, conversationJsonLimit));
+    await streamConversation(this.ctx, (signal, progress) => this.rag.ask(user.id, conversationId, input, signal, progress));
   }
 }

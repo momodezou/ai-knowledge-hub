@@ -8,8 +8,9 @@ import {
 } from '../infrastructure/chat-completion/provider.js';
 import { PrismaProvider } from '../infrastructure/database/prisma.provider.js';
 import { readAskConversation } from '../utils/conversation-validation.js';
+import { toMessage } from './conversation-data.js';
 import { generationAvailable } from './conversation.service.js';
-import { buildRagPrompt, insufficientEvidence, parseRagAnswer, retrievalQuery, searchTopK } from './rag-context.js';
+import { buildRagPrompt, insufficientEvidence, parseRagAnswer, previewRagAnswer, retrievalQuery, searchTopK, type RagAnswer } from './rag-context.js';
 import { generationErrors, RagState, type GenerationErrorCode, type ReservedTurn } from './rag-state.js';
 import { SemanticSearchService, type SemanticSearchInput } from './semantic-search.service.js';
 
@@ -17,6 +18,11 @@ type State = Pick<RagState, 'authorize' | 'reserve' | 'history' | 'publish' | 's
 type Search = (ownerId: string, knowledgeBaseId: string, input: SemanticSearchInput,
   signal: AbortSignal) => Promise<KnowledgeBaseSearchResponse>;
 type Models = { embeddingId: string; chat: ChatCompletionProvider };
+
+export interface RagProgress {
+  start(turn: AskConversationResponse): void;
+  delta(text: string): void;
+}
 
 function isGenerationError(code: string | null): code is GenerationErrorCode {
   return code !== null && generationErrors.some(value => value === code);
@@ -57,11 +63,13 @@ export class RagEngine {
 
   constructor(private readonly state: State, private readonly search: Search, private readonly configuredModels: () => Models | undefined) {}
 
-  async ask(ownerId: string, id: string, input: AskConversationRequest, client: AbortSignal): Promise<AskConversationResponse> {
+  async ask(ownerId: string, id: string, input: AskConversationRequest, client: AbortSignal,
+    progress?: RagProgress): Promise<AskConversationResponse> {
     await this.state.authorize(ownerId, id);
     input = readAskConversation(input);
     const models = this.configuredModels();
-    if (!models) throw new ApiError('RAG_UNAVAILABLE');
+    const stream = progress && models?.chat.stream?.bind(models.chat);
+    if (!models || (progress && !stream)) throw new ApiError('RAG_UNAVAILABLE');
     if (client.aborted) throw new ApiError('RAG_GENERATION_CANCELLED');
     const capacity = this.active < chatConcurrency;
 
@@ -76,13 +84,19 @@ export class RagEngine {
       const deadline = AbortSignal.timeout(Math.max(0, Math.min(chatTimeoutMs, +turn.deadline - Date.now())));
       const signal = AbortSignal.any([client, deadline]);
       try {
+        signal.throwIfAborted();
+        progress?.start({ userMessage: toMessage(turn.user), assistantMessage: toMessage(turn.assistant) });
         const history = await abortable(signal, () => this.state.history(turn));
         const result = await abortable(signal, () => this.search(ownerId, turn.knowledgeBaseId,
           { query: retrievalQuery(input.content, history), topK: searchTopK }, signal));
         const { messages, sources } = buildRagPrompt(input.content, history, result.items);
-        const answer = sources.length
-          ? parseRagAnswer((await abortable(signal, () => models.chat.complete(messages, signal))).content, sources)
-          : { content: insufficientEvidence, citations: [] };
+        let answer: RagAnswer = { content: insufficientEvidence, citations: [] };
+        if (sources.length) {
+          const completion = await abortable(signal, () => stream && progress
+            ? stream(messages, signal, previewRagAnswer(delta => { if (!signal.aborted) progress.delta(delta); }))
+            : models.chat.complete(messages, signal));
+          answer = parseRagAnswer(completion.content, sources);
+        }
         signal.throwIfAborted();
         return await this.state.publish(turn, answer, sources, models.embeddingId, signal);
       } catch (error) {
@@ -104,7 +118,7 @@ export class RagService {
   @Logger() logger!: ILogger;
   private engine?: RagEngine;
 
-  ask(ownerId: string, id: string, input: AskConversationRequest, signal: AbortSignal) {
+  ask(ownerId: string, id: string, input: AskConversationRequest, signal: AbortSignal, progress?: RagProgress) {
     if (!this.engine) {
       const { chatCompletion, embedding } = appEnv;
       const models = generationAvailable() && chatCompletion && embedding ? {
@@ -113,6 +127,6 @@ export class RagService {
       } : undefined;
       this.engine = new RagEngine(new RagState(this.prisma.client), this.semanticSearch.search.bind(this.semanticSearch), () => models);
     }
-    return this.engine.ask(ownerId, id, input, signal);
+    return this.engine.ask(ownerId, id, input, signal, progress);
   }
 }

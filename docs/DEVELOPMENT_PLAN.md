@@ -12,7 +12,7 @@
 | Day 8 | 实现分块、Embedding、重新索引与向量检索 | 选择模型和维度，验证 Worker 原子发布当前版本、失败重试、RAG 版本与归属过滤、旧任务隔离 |
 | Day 9 | 实现 AI 摘要 | 支持摘要生成、查看、失败提示和重试，记录模型用量 |
 | Day 10 | Task 10 非流式 RAG 与对话（已完成） | 对话管理和历史、硅基流动生成、当前版本检索、引用原子发布与取消恢复 |
-| Day 11 | Task 11 接入 RAG SSE | 复用 Task 10 的核心状态与发布，接入 Fetch POST、`ReadableStream` 和心跳，验证提交后发送 `message.done` 及断线恢复 |
+| Day 11 | Task 11 接入 RAG SSE（已完成） | 支持增量回答、主动停止及断线恢复。复用 Task 10 的核心状态和原子发布 |
 | Day 12 | 实现统计与管理端 | 用户数据图表、系统摘要、账号启停和审计可用，管理权限测试通过 |
 | Day 13 | 联调与回归测试 | 完成跨用户、异步重试、输入异常与核心 E2E，核验错误与日志脱敏 |
 | Day 14 | 构建与发布演练 | 在隔离环境验证容器、迁移、同源 HTTPS、SSE 无缓冲、Worker 排空与 Outbox 恢复、Redis 用量和保留策略 |
@@ -71,7 +71,11 @@ Task 9 阶段验收完成。API 289 项、Web 60 项自动化测试、类型检�
 
 ## Task 10 非流式 RAG 与对话
 
-Task 10 已完成。对话管理、持久问答历史、来源元数据和生成状态恢复已接入。检索复用 Task 9 的 Embedding Provider 和 `SemanticSearchService`，独立的 ChatCompletion Provider 负责生成，版本变更会拒绝失效上下文的发布。Neon Development 迁移、真实模型问答、引用、多轮历史、数据隔离及资源清理均通过集中验收，用户确认桌面浏览器人工验收全部通过。Task 11 将复用 `RagEngine`、`RagState` 及上下文校验接入 SSE。PDF、TXT 上传、OSS 和 AI 摘要留在后续计划。 [最终交付记录](../logs/daily/2026-12-07.md#task-10-最终交付)
+Task 10 已完成。对话管理、持久问答历史、来源元数据和生成状态恢复已接入。检索复用 Task 9 的 Embedding Provider 和 `SemanticSearchService`，独立的 ChatCompletion Provider 负责生成，版本变更会拒绝失效上下文的发布。Neon Development 迁移、真实模型问答、引用、多轮历史、数据隔离及资源清理均通过集中验收，用户确认桌面浏览器人工验收全部通过。PDF、TXT 上传、OSS 和 AI 摘要留在后续计划。 [最终交付记录](../logs/daily/2026-12-07.md#task-10-最终交付)
+
+## Task 11 流式 RAG
+
+Task 11 最终验收完成。SiliconFlow 流式 Provider、SSE 生成接口和前端实时预览已交付。两种问答共用并发限制、检索、引用校验和发布事务。离线自动化、真实 SiliconFlow 流式问答、Neon Development 持久化和用户确认的桌面浏览器人工验收均通过。 [测试计划](TEST_PLAN.md#task-11-流式-rag) · [最终交付](../logs/daily/2026-12-08.md#task-11-最终交付)
 
 ## 根目录脚本规划
 

@@ -172,3 +172,10 @@ export interface AskConversationResponse {
   userMessage: ConversationMessage;
   assistantMessage: ConversationMessage;
 }
+
+export interface ConversationStreamEvents {
+  'message.start': AskConversationResponse & { requestId: string };
+  'message.delta': { assistantMessageId: string; delta: string };
+  'message.done': AskConversationResponse & { requestId: string };
+  'message.error': { requestId: string; assistantMessageId: string; code: string; message: string };
+}

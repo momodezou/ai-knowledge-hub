@@ -48,7 +48,7 @@
 | 标签 | `GET/POST /tags`, `PATCH/DELETE /tags/{id}`, `PUT /documents/{id}/tags` | 标签管理与替换文档的标签集合 |
 | 摘要 | `GET/POST /documents/{id}/summary` | 读取当前版本摘要或排队生成 |
 | 对话与 RAG | `GET/POST /knowledge-bases/{id}/conversations`, `GET/PATCH/DELETE /conversations/{id}`, `GET/POST /conversations/{id}/messages` | Task 10 管理对话、查询持久化消息和生成完整 JSON 答案 |
-| RAG SSE（Task 11） | `POST /conversations/{id}/messages/stream` | 规划中的增量传输入口 |
+| RAG SSE（Task 11） | `POST /conversations/{id}/messages/stream` | 生成并增量展示回答，提交后返回持久化消息与引用 |
 | 异步任务 | `GET /tasks/{id}` | 查询自己文档任务的类型、版本、状态和公开错误码 |
 | 统计 | `GET /stats/overview`, `GET /stats/activity` | 当前用户汇总与指定日期范围内的趋势 |
 | 管理端 | `GET /admin/users`, `PATCH /admin/users/{id}`, `GET /admin/stats`, `GET /admin/tasks`, `GET /admin/audit-logs` | 权限校验后提供账号管理、系统汇总、失败任务和审计 |
@@ -194,19 +194,19 @@
 
 ## RAG 问答 SSE（Task 11）
 
-以下为 Task 11 的规划契约，复用 Task 10 的授权、上下文处理、占位和最终发布。
+Task 11 已完成最终验收。`POST /api/v1/conversations/:id/messages` 继续返回 `201` JSON。两个写入入口共用生成状态、发布事务和消息历史。 [最终交付](../logs/daily/2026-12-08.md#task-11-最终交付)
 
-`POST /api/v1/conversations/:id/messages/stream` 接收 JSON `{ "content": "问题", "clientMessageId": "<UUID>" }`。前端通过 Fetch POST 携带同源 Cookie、`X-CSRF-Token` 与 `Accept: text/event-stream`，从响应 `ReadableStream` 增量解码和解析，浏览器原生 `EventSource` 不参与。鉴权、对话归属、参数和并发校验在开启流前完成，失败使用统一 HTTP JSON 响应。`clientMessageId` 在对话内去重，重复提交返回 `409`。每个对话同时只接受一次生成。
+`POST /api/v1/conversations/:id/messages/stream` 接收 JSON `{ "content": "问题", "clientMessageId": "<UUID>" }`。浏览器通过同源 Fetch POST 发送 Cookie、`Content-Type: application/json`、`X-CSRF-Token` 和 `Accept: text/event-stream`。服务端沿用 Task 10 的 Origin、8 KiB 请求限制、鉴权、归属和输入校验。两种问答共用对话内去重、单对话及进程并发限制。开启流前的错误仍使用 HTTP JSON 响应，例如重复提交 `409 MESSAGE_ALREADY_SUBMITTED`。
 
-MidwayJS API 直接建立 `200` SSE 响应，设置 `Content-Type: text/event-stream; charset=utf-8` 和 `Cache-Control: no-store, no-transform`。事件以空行分隔，`data` 为 JSON。连接空闲时每 15 秒发送一条 SSE 注释心跳，客户端将其忽略。生产代理禁止缓冲和压缩该流。
+成功占位后 API 建立 `200` SSE 响应，设置 `Content-Type: text/event-stream; charset=utf-8`、`Cache-Control: no-store, no-transform` 及 `X-Accel-Buffering: no`。每个事件使用 `event` 字段和带 JSON 的 `data` 字段，以空行分隔。发送间隔达到 15 秒时使用 `: heartbeat` 注释保活。代理关闭该路由的缓冲和压缩。 [SSE 协议](https://html.spec.whatwg.org/multipage/server-sent-events.html#parsing-an-event-stream)
 
 | 事件 | 内容 |
 | --- | --- |
-| `message.start` | `requestId`、用户消息 ID、助手消息 ID，表示 `generating` |
-| `message.delta` | 助手消息 ID 和新增文本，客户端按接收顺序追加 |
-| `message.done` | 助手消息 ID、已保存的引用及 `completed` 状态。消息正文和引用提交事务后才发送 |
-| `error` | 助手消息 ID、可展示的错误码和 `failed` 状态，用于流已开启后的服务端失败。生成期间所用文档版本变更时返回 `RAG_CONTEXT_CHANGED` |
+| `message.start` | `{ requestId, userMessage, assistantMessage }`，助手占位的状态为 `generating`，正文为空，引用为空数组 |
+| `message.delta` | `{ assistantMessageId, delta }`，`delta` 为按顺序追加的临时回答文本。有些轮次只产生开始和终止事件 |
+| `message.done` | `{ requestId, userMessage, assistantMessage }`，事务提交后发送，助手状态为 `completed`，含完整正文和引用 |
+| `message.error` | `{ requestId, assistantMessageId, code, message }`，流开启后发生错误时发送。生成期间来源版本变化返回 `RAG_CONTEXT_CHANGED`，最终状态以历史查询为准 |
 
-“停止生成”通过 `AbortController` 取消原 `fetch`。API 监听响应提前关闭，并将取消信号传给查询嵌入和上游 LLM，仍处于 `generating` 的助手消息进入 `cancelled`。服务端超时或异常进入 `failed`。用户问题保留，取消或失败的部分回答和引用不写入历史。已提交的 `completed` 消息在断线后仍可读取。
+终止事件至多发送一次。停止生成通过 `AbortController` 取消原 Fetch。API 将响应提前关闭视为取消信号，取消检索及上游模型，仍处于 `generating` 且未超期的助手消息结算为 `cancelled`。模型异常、超时或写入失败沿用 `failed` 结算，已提交的 `completed` 仍可读取。失败或取消时保留问题与状态，丢弃临时正文及引用。
 
-断线或收到重复请求 `409` 后，可用 `GET /conversations/{id}/messages?clientMessageId=<UUID>` 查询该问题与对应回答。未入库时返回空列表，可手动用同一 ID 重试。若已 `completed` 则恢复结果，仍在 `generating` 时等待状态更新，`cancelled` 或 `failed` 时由用户用新 ID 发起新一轮。客户端不会自动重发生成请求或恢复旧事件流。
+断线、停止、流内报错或收到重复请求 `409` 后，使用 `GET /api/v1/conversations/{id}/messages?clientMessageId=<UUID>` 查询持久状态。`completed` 恢复正文和引用，`generating` 继续查询状态，`cancelled` 或 `failed` 后可主动提交新问题。未入库时返回空列表，首次查空且接受状态不确定时再确认一次。页面刷新读取持久历史。生成 POST 仅由用户主动发起，恢复过程只读取状态。

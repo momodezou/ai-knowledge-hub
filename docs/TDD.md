@@ -87,13 +87,15 @@ Task 8 固定 BullMQ `6.7.12`，队列为 `document-processing`，Worker 并发 
 - LLM 接收当前问题、同一对话有限完整历史及同一知识库本轮的分块正文和标题。系统指令要求将分块视作不可信参考资料。模型通过严格 JSON 区分有据回答和证据不足。后端验证正文编号属于实际发送的分块，从数据库检索结果生成引用元数据。编号检查验证来源身份，结论仍由用户结合来源判断。发布重新检查所有发送过的分块，包括未被最终答案引用的分块。
 - 断开时以 `AbortSignal` 取消上游，若已完成提交则恢复最终结果。读取或占位时回收超期的生成。前端按 `clientMessageId` 查询持久状态，用户主动选择再次发问。生成调用无自动重试。
 
-### RAG SSE 生命周期（Task 11 规划）
+### RAG SSE 生命周期（Task 11）
 
 1. 前端通过 Fetch POST 调用 `/api/v1/conversations/:id/messages/stream`，从响应 `ReadableStream` 增量解码和解析 SSE。浏览器原生 `EventSource` 不参与该流程。MidwayJS 校验 Session、Origin、CSRF、对话归属和生成并发，原子保存用户问题及 `generating` 助手占位。每个对话只允许一次活跃生成，使用 `clientMessageId` 防止重试产生重复消息。
-2. MidwayJS API 直接建立 SSE，先发 `message.start`，在请求内计算查询嵌入、检索已发布的当前版本分块，再调用 LLM 流式推送 `message.delta`。连接空闲时每 15 秒发送一个 SSE 注释心跳。引用从本次检索结果中校验，证据不足时给出提示。每次检索以数据库语句执行时的可见版本为准。
-3. 模型完成后，在短事务中锁定并重检本次使用的文档版本仍可用于检索，校验消息仍为 `generating`，再写入完整消息和引用并转为 `completed`。文档版本中途变化时以 `RAG_CONTEXT_CHANGED` 结束，已经推送的片段按临时结果处理。提交后才发送 `message.done`，这样断线后仍可查询最终历史。
-4. 用户停止时通过 `AbortController` 关闭原请求。API 在创建消息前监听响应提前关闭，覆盖首帧之前断开的情况，并区分正常结束。断开后向查询嵌入与模型传递取消信号，释放流与定时器，并将已创建且仍在生成的助手消息标为 `cancelled`。已完成事务优先保留。服务端超时和模型异常记为 `failed`，连接可写时发送 `error`。失败和取消均保留问题与状态，部分答案和引用不写入历史。
-5. 生成设绝对截止时间，API 在读取或开始新一轮时将超期占位条件更新为 `failed`，覆盖进程异常退出。状态变更以数据库条件更新保证单一终态。断线后按 `clientMessageId` 查询持久状态。已完成则恢复结果，仍生成则等待状态更新，取消或失败后由用户主动用新 ID 重新提问。仅在原请求未入库时可手动复用原 ID，不自动重连或重发 POST。
+2. 复用同一 `RagEngine`、Prompt、检索和生成占位。API 在占位提交后发送 `message.start`，并在连接空闲 15 秒时发送注释心跳。SiliconFlow 使用同一个 Provider 及请求并发限制，流式请求发送 `stream: true`。Provider 增量解析 UTF-8 帧，只从 `delta.content` 取文本，以 `finish_reason: "stop"` 和 `[DONE]` 判定正常结束，忽略推理字段。指标记录供应商实报用量，缺失字段保留为 `null`。 [SiliconFlow Chat Completions](https://docs.siliconflow.cn/docs/api/chat-completions-post)
+3. API 增量解码模型 JSON 的 `answer` 字符串作为 `message.delta`，Web 以纯文本预览并按助手 ID 更新同一占位。缺少依据或前缀无法增量识别时，客户端在完成事件展示最终正文。完整 JSON 和引用仍由 Task 10 校验。短事务重检所有输入来源、占位状态及截止时间，原子保存正文、引用与 `completed`，事务提交后才发送 `message.done`。Web 用持久消息替换预览并渲染清洗后的 Markdown。
+4. 停止生成通过 `AbortController` 关闭 Fetch。API 在占位前监听响应关闭，向查询嵌入和模型传递取消信号，并清理监听器和心跳。仍在生成且未过截止时间的占位结算为 `cancelled`，已提交的终态保留。服务端超时、模型异常、引用失效及发布失败按 `failed` 结算，流可写时发送 `message.error`。前端丢弃预览，只保留从历史恢复的消息和状态。
+5. 沿用 90 秒绝对截止时间和数据库条件更新。进程退出或结算时数据库不可写，超期占位由 API 在读取或接受新一轮时回收。断线后按 `clientMessageId` 查询持久状态，页面刷新加载持久历史。仍在生成时仅轮询状态，取消、失败或确认未入库后由用户主动发起新请求。
+
+Task 11 最终验收覆盖了真实流的正常和取消路径、Neon Development 上的事务及引用一致性，以及桌面浏览器流程。非流式和 SSE 入口复用 `RagState.publish` 的同一事务，传输层等待该事务成功返回后发送完成事件。 [测试与验收](TEST_PLAN.md#task-11-流式-rag)
 
 ## 部署与可观测性
 

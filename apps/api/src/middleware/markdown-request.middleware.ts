@@ -12,7 +12,7 @@ const savePath = /^\/api\/v1\/documents\/[^/]+\/content\/?$/;
 const searchPath = /^\/api\/v1\/knowledge-bases\/[^/]+\/search\/?$/;
 const conversationCollections = /^\/api\/v1\/knowledge-bases\/[^/]+\/conversations\/?$/;
 const conversationDetail = /^\/api\/v1\/conversations\/[^/]+\/?$/;
-const conversationMessages = /^\/api\/v1\/conversations\/[^/]+\/messages\/?$/;
+const conversationMessages = /^\/api\/v1\/conversations\/[^/]+\/messages(?:\/stream)?\/?$/;
 
 @Middleware()
 export class MarkdownRequestMiddleware {

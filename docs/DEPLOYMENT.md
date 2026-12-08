@@ -84,6 +84,16 @@ pnpm --filter @ai-knowledge-hub/api test:rag:integration --dry-run
 
 Task 10 开发阶段验收完成。2026-12-07 的真实模型、Neon Development 迁移、隔离问答和资源清理均通过，开发 API、Web 与 Worker 在集中验收后已恢复。用户确认第 5 步桌面浏览器人工验收全部通过。2026-12-08 最终交付沿用该次真库和真实模型验收记录。 [集中验收记录](../logs/daily/2026-12-07.md#task-10-真实-rag-集中验收) · [最终交付记录](../logs/daily/2026-12-07.md#task-10-最终交付)
 
+## Task 11 流式 RAG 验收
+
+沿用 Task 10 的服务端模型及索引配置。SSE 与非流式接口共用现有三张对话表和迁移。2026-12-08 已通过隔离 HTTP API 验证真实流式问答、主动取消与 Neon Development 持久状态，开发库确认 5 条迁移均已应用。桌面浏览器人工验收覆盖开发同源代理下的完整界面流程。 [集中验收记录](../logs/daily/2026-12-08.md#task-11-真实集中验收)
+
+1. 核对 Neon Development 的现有迁移与服务配置。使用独立测试账号、知识库和合成 Markdown，在已有开发同源代理上验证正常问答、引用、主动停止、断线和刷新后的历史。用第二个测试账号复核归属限制。
+2. 验证 SiliconFlow 实际流帧、正常结束标志、首段到达和最终消息。记录模型、耗时及供应商实报 Token 用量。核对生成中的占位正文与引用为空，成功后通过历史接口读回已保存结果，取消后只保留问题和终态。
+3. 复核浏览器逐段显示、停止后重提、断线恢复和 Task 10 非流式入口。按本轮资源 ID 清理并核对残留。代理对该 SSE 路由关闭缓冲和压缩，空闲超时大于 15 秒，若有固定请求时限需覆盖完整生成窗口，并验证下游断开能传到 API。 [接口契约](API.md#rag-问答-ssetask-11)
+
+开发 API 与 Web 分别运行在 7001、5173。API 和 Vite 代理的存活、就绪及经代理登录均通过检查。用户确认桌面浏览器人工验收全部通过，Task 11 开发阶段验收完成。生产反代检查保留在发布步骤。 [最终交付](../logs/daily/2026-12-08.md#task-11-最终交付)
+
 ## 开发 Redis 真库验收
 
 仓库内的 [开发 Redis 清单](../apps/api/scripts/redis-integration-config.ts) 仅包含 Task 5.4D-R1 只读探针确认的开发端点。Task 5.4D-R3-1 离线复核了根 `.env` 与 API 本地模式的配置。取得 R3-2 独立写入授权后，在本地进程环境中注入该开发实例的 `REDIS_URL`，依次运行 `pnpm --filter @ai-knowledge-hub/api run test:redis --development` 和 `pnpm --filter @ai-knowledge-hub/api run test:redis:faults --development`。第一条失败时停止。URL 必须使用 `rediss://`、清单中的精确主机和显式端口，并包含密码。脚本拒绝生产运行模式、未登记的目标和额外 CLI 参数。

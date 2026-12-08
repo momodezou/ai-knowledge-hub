@@ -69,6 +69,41 @@ export function buildRagPrompt(question: string, history: readonly HistoryRound[
   return { messages, sources };
 }
 
+const answerOpening = /^\s*\{\s*(?:"kind"\s*:\s*"answer"\s*,\s*)?"answer"\s*:\s*"/;
+const answerTokens = /^(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))+/;
+
+// Decode the answer string for preview. The full JSON and citations are validated separately before publication.
+export function previewRagAnswer(onDelta: (delta: string) => void) {
+  let pending = '';
+  let opening = true;
+  let closed = false;
+  let highSurrogate = '';
+  return (part: string) => {
+    if (closed) return;
+    pending += part;
+    if (opening) {
+      const prefix = answerOpening.exec(pending);
+      if (!prefix) {
+        if (pending.length > 256) closed = true;
+        return;
+      }
+      opening = false;
+      pending = pending.slice(prefix[0].length);
+    }
+
+    const tokens = answerTokens.exec(pending)?.[0];
+    if (tokens) {
+      pending = pending.slice(tokens.length);
+      let decoded = highSurrogate + (JSON.parse('"' + tokens + '"') as string);
+      highSurrogate = /[\uD800-\uDBFF]$/.test(decoded) ? decoded.slice(-1) : '';
+      if (highSurrogate) decoded = decoded.slice(0, -1);
+      if (!decoded.isWellFormed() || decoded.includes('\0')) { closed = true; return; }
+      if (decoded) onDelta(decoded);
+    }
+    if (pending && (pending[0] !== '\\' || pending.length > 5)) closed = true;
+  };
+}
+
 export function parseRagAnswer(raw: string, sources: readonly RagSource[]): RagAnswer {
   let value: unknown;
   try { value = JSON.parse(raw); }

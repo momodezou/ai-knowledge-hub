@@ -1,7 +1,7 @@
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { ConversationMessage } from '@ai-knowledge-hub/shared'
 import { HttpError } from '@/api/http'
-import { askConversation, listMessages } from '@/api/modules/conversations'
+import { askConversationStream, listMessages } from '@/api/modules/conversations'
 
 function message(error: unknown, fallback: string) {
   return error instanceof HttpError ? error.message : fallback
@@ -15,6 +15,7 @@ export function useConversationMessages(id: string | undefined, onAccepted: () =
   const loaded = ref(false)
   const loadError = ref('')
   const sendError = ref('')
+  const preview = ref('')
   const cursor = ref<string | null>(null)
   const post = shallowRef<AbortController>()
   const pending = ref<string>()
@@ -74,7 +75,8 @@ export function useConversationMessages(id: string | undefined, onAccepted: () =
         draft.value = unsavedQuestion
         unsavedQuestion = undefined
       }
-      if (stopped) sendError.value = items.length ? '' : '请求已停止，可重新提问。'
+      if (items.some(row => row.role === 'assistant' && row.status === 'completed')) sendError.value = ''
+      else if (stopped) sendError.value = items.length ? '' : '请求已停止，可重新提问。'
       return items
     } catch (error) {
       if (!scope.signal.aborted) {
@@ -111,22 +113,37 @@ export function useConversationMessages(id: string | undefined, onAccepted: () =
     const controller = new AbortController()
     post.value = controller
     sendError.value = ''
+    preview.value = ''
     draft.value = ''
+    let started = false
     try {
-      const answer = await askConversation(id, { content, clientMessageId }, controller.signal)
+      const answer = await askConversationStream(id, { content, clientMessageId }, controller.signal, {
+        start(turn) {
+          if (scope.signal.aborted || controller.signal.aborted) return
+          started = true
+          merge([turn.userMessage, turn.assistantMessage])
+        },
+        delta(text) {
+          if (!scope.signal.aborted && !controller.signal.aborted) preview.value += text
+        },
+      })
       if (!scope.signal.aborted) {
         merge([answer.userMessage, answer.assistantMessage])
         onAccepted()
       }
     } catch (error) {
       if (scope.signal.aborted) return
+      preview.value = ''
       stopped = controller.signal.aborted
       sendError.value = stopped ? '已停止等待，正在核对生成状态。' : message(error, '问答请求失败。')
       unsavedQuestion = content
-      uncertainAcceptance = stopped || !(error instanceof HttpError) || error.status == null
+      uncertainAcceptance = !started && (stopped || !(error instanceof HttpError) || error.status == null)
       pending.value = clientMessageId
       await confirmTurn()
-    } finally { post.value = undefined }
+    } finally {
+      preview.value = ''
+      post.value = undefined
+    }
   }
 
   function retryQuestion(question: string) {
@@ -135,8 +152,11 @@ export function useConversationMessages(id: string | undefined, onAccepted: () =
   }
 
   return {
-    messages, draft, loading, loaded, loadError, sendError, cursor, post, busy, active, pending, confirming,
+    messages, draft, loading, loaded, loadError, sendError, preview, cursor, post, busy, active, pending, confirming,
     load, send, confirmTurn, retryQuestion,
-    cancel: () => post.value?.abort(),
+    cancel() {
+      preview.value = ''
+      post.value?.abort()
+    },
   }
 }

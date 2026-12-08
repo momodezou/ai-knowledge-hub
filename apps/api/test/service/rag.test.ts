@@ -1,19 +1,29 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createSecretKey, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { readFile, readdir } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { setTimeout as wait } from 'node:timers/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite/vector';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
-import type { DocumentSearchHit } from '@ai-knowledge-hub/shared';
+import type { ConversationMessage, ConversationStreamEvents, DocumentSearchHit } from '@ai-knowledge-hub/shared';
+import { readEventStream } from '@ai-knowledge-hub/shared/sse';
+import { mockClassProperty, mockProperty, restoreMocks } from '@midwayjs/mock';
 import { after, before, describe, it } from 'mocha';
 import { runRagFixture } from '../../scripts/test-rag-conversation.js';
+import { appEnv } from '../../src/config/env.js';
 import { createPrismaClient } from '../../src/infrastructure/database/prisma.factory.js';
 import type { ChatCompletionProvider } from '../../src/infrastructure/chat-completion/provider.js';
-import { buildRagPrompt, parseRagAnswer, retrievalQuery } from '../../src/service/rag-context.js';
+import { buildRagPrompt, parseRagAnswer, previewRagAnswer, retrievalQuery } from '../../src/service/rag-context.js';
 import { ConversationService } from '../../src/service/conversation.service.js';
 import { RagState } from '../../src/service/rag-state.js';
-import { RagEngine } from '../../src/service/rag.service.js';
+import { RagEngine, RagService } from '../../src/service/rag.service.js';
+import { SessionService } from '../../src/service/session.service.js';
 import { readResourceCursor } from '../../src/utils/resource-query.js';
+import { createCsrfToken, createSessionToken } from '../../src/utils/session-token.js';
+import { getApp } from '../setup.js';
 
 const modelId = 'siliconflow:BAAI/bge-m3';
 const vec = Array.from({ length: 1024 }, (_, index) => Number(index === 0));
@@ -24,6 +34,13 @@ const chat: ChatCompletionProvider = { async complete() { return response(); } }
 const signal = () => new AbortController().signal;
 const ask = (content = 'Which colour does the sensor report?') => ({ content, clientMessageId: randomUUID() });
 const delay = () => new Promise(resolve => setTimeout(resolve, 0));
+
+async function nextEvent<Event extends keyof ConversationStreamEvents>(reader: ReturnType<typeof readEventStream>, event: Event) {
+  const frame = await reader.next();
+  assert.equal(frame.done, false);
+  assert.equal(frame.value.event, event);
+  return JSON.parse(frame.value.data) as ConversationStreamEvents[Event];
+}
 
 describe('RAG prompt and answer contract', () => {
   const hit = (content: string, index: number): DocumentSearchHit => ({
@@ -58,6 +75,22 @@ describe('RAG prompt and answer contract', () => {
       assert.throws(() => parseRagAnswer(JSON.stringify({ kind: 'answer', answer: value }), sources), { code: 'RAG_INVALID_ANSWER' });
     }
     assert.throws(() => parseRagAnswer('{"kind":"insufficient","answer":"fabricated"}', sources), { code: 'RAG_INVALID_ANSWER' });
+  });
+
+  it('decodes only the answer field from split JSON and joins split escaped Unicode pairs', () => {
+    for (const raw of [
+      '{"kind": "answer", "answer": "温度\\n\\"低\\" \\uD83D\\uDE00 [1]"}',
+      '{"answer": "温度\\n\\"低\\" \\uD83D\\uDE00 [1]", "kind": "answer"}',
+    ]) {
+      const pieces: string[] = [];
+      const add = previewRagAnswer(text => pieces.push(text));
+      for (const char of raw) add(char);
+      assert.equal(pieces.join(''), '温度\n"低" 😀 [1]');
+      assert.ok(pieces.every(piece => piece.isWellFormed()));
+    }
+    const unexpected = () => assert.fail('non-answer content was streamed');
+    previewRagAnswer(unexpected)('{"kind":"insufficient"}');
+    previewRagAnswer(unexpected)('{"other":{"answer":"metadata"}}');
   });
 });
 
@@ -116,6 +149,195 @@ describe('RAG state on offline PostgreSQL and pgvector', function () {
     const engine = (provider = chat) => new RagEngine(state, async () => ({ items: hits }), () => ({ embeddingId: modelId, chat: provider }));
     return { owner, base: base.id, thread: thread.id, hits, engine };
   }
+
+  interface StreamClient {
+    post(input: ReturnType<typeof ask>, options?: { other?: boolean; nonStreaming?: boolean; signal?: AbortSignal }): Promise<Response>;
+    history(clientMessageId: string): Promise<ConversationMessage[]>;
+  }
+
+  async function withRagHttp(owner: string, thread: string, engine: RagEngine, run: (client: StreamClient) => Promise<void>) {
+    const users = new Map([owner, randomUUID()].map(id => [createSessionToken(), {
+      id: randomUUID(), user: { id, email: 'fixture@example.invalid', role: 'user' as const, status: 'active' as const,
+        createdAt: new Date() }, expiresAt: new Date(Date.now() + 60_000), revokedAt: null,
+    }]));
+    const tokens = [...users.keys()];
+    mockProperty(appEnv, 'sessionCsrfKey', createSecretKey(randomBytes(32)));
+    mockClassProperty(SessionService, 'authenticate', async (token?: string) => users.get(token ?? '') ?? null);
+    mockClassProperty(ConversationService, 'messages', conversations.messages.bind(conversations));
+    mockClassProperty(RagService, 'ask', engine.ask.bind(engine));
+    const server = createServer(getApp().callback());
+    server.listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const path = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/v1/conversations/' + thread + '/messages';
+      const cookie = (token: string) => 'ak_hub_session=' + token;
+      await run({
+        post(input, options = {}) {
+          const token = tokens[options.other ? 1 : 0];
+          return fetch(path + (options.nonStreaming ? '' : '/stream'), {
+            method: 'POST', signal: options.signal ?? AbortSignal.timeout(10_000),
+            headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', Cookie: cookie(token),
+              Origin: appEnv.appOrigin, 'X-CSRF-Token': createCsrfToken(users.get(token)!.id) },
+            body: JSON.stringify(input),
+          });
+        },
+        async history(clientMessageId) {
+          const result = await fetch(path + '?clientMessageId=' + clientMessageId,
+            { headers: { Cookie: cookie(tokens[0]) }, signal: AbortSignal.timeout(10_000) });
+          assert.equal(result.status, 200);
+          return ((await result.json()) as { data: { items: ConversationMessage[] } }).data.items;
+        },
+      });
+    } finally {
+      restoreMocks();
+      await new Promise<void>(resolve => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+    }
+  }
+
+  it('shares authorization and concurrency across transports and sends done only after the answer and citation are committed', async () => {
+    const { owner, thread, engine } = await fixture(true);
+    const gate = Promise.withResolvers<void>();
+    const result = response('{"kind":"answer","answer":"传感器变紫 [1]"}');
+    const service = engine({
+      ...chat,
+      async stream(_messages, _abort, delta) {
+        delta('{"kind":"answer","answer":"传感器');
+        await gate.promise;
+        delta('变紫 [1]"}');
+        return result;
+      },
+    });
+    const input = ask();
+    await withRagHttp(owner, thread, service, async client => {
+      const denied = await client.post(input, { other: true });
+      assert.equal(denied.status, 404);
+      assert.equal((await denied.json()).error.code, 'CONVERSATION_NOT_FOUND');
+
+      const stream = await client.post(input);
+      assert.equal(stream.status, 200);
+      assert.match(stream.headers.get('content-type') ?? '', /^text\/event-stream; charset=utf-8$/);
+      assert.equal(stream.headers.get('cache-control'), 'no-store, no-transform');
+      assert.equal(stream.headers.get('x-accel-buffering'), 'no');
+      const events = readEventStream(stream.body!, AbortSignal.timeout(10_000));
+      try {
+        const start = await nextEvent(events, 'message.start');
+        const assistantId = start.assistantMessage.id;
+        assert.equal(start.assistantMessage.status, 'generating');
+        assert.equal(start.userMessage.clientMessageId, input.clientMessageId);
+        assert.deepEqual(await nextEvent(events, 'message.delta'), { assistantMessageId: assistantId, delta: '传感器' });
+        const [, pending] = await client.history(input.clientMessageId);
+        assert.equal(pending.status, 'generating');
+        assert.equal(pending.content, null);
+        assert.deepEqual(pending.citations, []);
+
+        const duplicate = await client.post(input);
+        assert.equal(duplicate.status, 409);
+        assert.equal((await duplicate.json()).error.code, 'MESSAGE_ALREADY_SUBMITTED');
+        const concurrent = await client.post(ask(), { nonStreaming: true });
+        assert.equal(concurrent.status, 409);
+        assert.equal((await concurrent.json()).error.code, 'CONVERSATION_BUSY');
+
+        gate.resolve();
+        assert.equal((await nextEvent(events, 'message.delta')).delta, '变紫 [1]');
+        const done = await nextEvent(events, 'message.done');
+        assert.equal(done.requestId, start.requestId);
+        assert.equal(done.assistantMessage.id, assistantId);
+        assert.equal(done.assistantMessage.content, '传感器变紫 [1]');
+        assert.equal(done.assistantMessage.citations.length, 1);
+        assert.deepEqual(await client.history(input.clientMessageId), [done.userMessage, done.assistantMessage]);
+        assert.equal((await events.next()).done, true);
+      } finally {
+        gate.resolve();
+        await events.return(undefined);
+      }
+    });
+  });
+
+  it('emits one error and discards previews for invalid citations, changed document versions and a rolled-back write', async () => {
+    for (const code of ['RAG_INVALID_ANSWER', 'RAG_CONTEXT_CHANGED', 'RAG_GENERATION_FAILED']) {
+      const { owner, thread, hits, engine } = await fixture(true);
+      const failWrite = code === 'RAG_GENERATION_FAILED';
+      if (failWrite) {
+        await db.$executeRaw`CREATE FUNCTION reject_test_citation() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN RAISE EXCEPTION 'offline citation write failure'; END;
+        $$`;
+        await db.$executeRaw`CREATE TRIGGER reject_test_citation BEFORE INSERT ON message_citations
+          FOR EACH ROW EXECUTE FUNCTION reject_test_citation()`;
+      }
+      try {
+        const service = engine({
+          ...chat,
+          async stream(_messages, _abort, delta) {
+            const result = code === 'RAG_INVALID_ANSWER' ? response('{"kind":"answer","answer":"Unknown [8]"}') : response();
+            delta(result.content);
+            if (code === 'RAG_CONTEXT_CHANGED') {
+              await db.document.update({ where: { id: hits[1].documentId },
+                data: { contentVersion: 2, indexedVersion: null, status: 'queued' } });
+            }
+            return result;
+          },
+        });
+        const input = ask();
+        await withRagHttp(owner, thread, service, async client => {
+          const stream = await client.post(input);
+          const events = readEventStream(stream.body!, AbortSignal.timeout(10_000));
+          await nextEvent(events, 'message.start');
+          await nextEvent(events, 'message.delta');
+          assert.equal((await nextEvent(events, 'message.error')).code, code);
+          assert.equal((await events.next()).done, true);
+          const [, saved] = await client.history(input.clientMessageId);
+          assert.equal(saved.status, 'failed');
+          assert.equal(saved.content, null);
+          assert.deepEqual(saved.citations, []);
+        });
+      } finally {
+        if (failWrite) {
+          await db.$executeRaw`DROP TRIGGER reject_test_citation ON message_citations`;
+          await db.$executeRaw`DROP FUNCTION reject_test_citation()`;
+        }
+      }
+    }
+  });
+
+  it('cancels in-flight model work when the caller stops or when the response connection closes', async () => {
+    for (const stop of [true, false]) {
+      const { owner, thread, engine } = await fixture(true);
+      const aborted = Promise.withResolvers<void>();
+      const service = engine({
+        ...chat,
+        stream(_messages, abort, delta) {
+          return new Promise((_resolve, reject) => {
+            abort.addEventListener('abort', () => { aborted.resolve(); reject(abort.reason); }, { once: true });
+            delta('{"kind":"answer","answer":"临时回答');
+          });
+        },
+      });
+      const input = ask();
+      await withRagHttp(owner, thread, service, async client => {
+        const control = new AbortController();
+        const stream = await client.post(input, { signal: AbortSignal.any([control.signal, AbortSignal.timeout(10_000)]) });
+        const events = readEventStream(stream.body!, AbortSignal.timeout(10_000));
+        await nextEvent(events, 'message.start');
+        await nextEvent(events, 'message.delta');
+        if (stop) control.abort();
+        await events.return(undefined);
+        await aborted.promise;
+
+        let assistant: ConversationMessage | undefined;
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          [, assistant] = await client.history(input.clientMessageId);
+          if (assistant?.status === 'cancelled') break;
+          await wait(20);
+        }
+        assert.equal(assistant?.status, 'cancelled');
+        assert.equal(assistant.content, null);
+        assert.deepEqual(assistant.citations, []);
+      });
+    }
+  });
 
   it('runs the scoped acceptance fixture with deterministic provider substitutes and real cosine retrieval', async () => {
     await runRagFixture(db, { modelId, async embedBatch() { return [vec]; }, async embedQuery() { return vec; } }, {
@@ -202,21 +424,21 @@ describe('RAG state on offline PostgreSQL and pgvector', function () {
     const answer = { content: 'Cited answer [1]', citations: [sources[0]] };
     const turn = await state.reserve(owner, thread, ask(), signal());
     await assert.rejects(state.publish(turn, { ...answer, citations: [sources[0], sources[0]] }, sources, modelId, signal()));
-    const placeholder = await db.message.findUniqueOrThrow({ where: { id: turn.assistantId }, include: { citations: true } });
+    const placeholder = await db.message.findUniqueOrThrow({ where: { id: turn.assistant.id }, include: { citations: true } });
     assert.equal(placeholder.status, 'generating');
     assert.equal(placeholder.content, null);
     assert.deepEqual(placeholder.citations, []);
     await state.publish(turn, answer, sources, modelId, signal());
     assert.equal(await state.settle(turn, 'RAG_GENERATION_CANCELLED'), null);
-    assert.equal((await db.message.findUniqueOrThrow({ where: { id: turn.assistantId } })).status, 'completed');
+    assert.equal((await db.message.findUniqueOrThrow({ where: { id: turn.assistant.id } })).status, 'completed');
 
     const cancelled = await state.reserve(owner, thread, ask(), signal());
     await state.settle(cancelled, 'RAG_GENERATION_CANCELLED');
     await assert.rejects(state.publish(cancelled, answer, sources, modelId, signal()));
-    assert.equal((await db.message.findUniqueOrThrow({ where: { id: cancelled.assistantId } })).status, 'cancelled');
+    assert.equal((await db.message.findUniqueOrThrow({ where: { id: cancelled.assistant.id } })).status, 'cancelled');
     const expired = await state.reserve(owner, thread, ask(), signal());
     await db.$executeRaw`UPDATE messages SET created_at = clock_timestamp() - interval '2 seconds',
-      generation_deadline_at = clock_timestamp() - interval '1 second' WHERE id = ${expired.assistantId}::uuid`;
+      generation_deadline_at = clock_timestamp() - interval '1 second' WHERE id = ${expired.assistant.id}::uuid`;
     await assert.rejects(state.publish(expired, answer, sources, modelId, signal()), { code: 'RAG_GENERATION_TIMEOUT' });
     const recovered = await conversations.messages(owner, thread, { limit: 10, clientMessageId: expired.user.clientMessageId! });
     assert.equal(recovered.items[1].errorCode, 'RAG_GENERATION_TIMEOUT');

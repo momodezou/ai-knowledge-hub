@@ -21,7 +21,7 @@ export interface ReservedTurn {
   knowledgeBaseId: string;
   deadline: Date;
   user: Message;
-  assistantId: string;
+  assistant: Message;
 }
 
 async function validateSources(tx: Prisma.TransactionClient, turn: ReservedTurn, sources: readonly RagSource[], model: string) {
@@ -88,7 +88,7 @@ export class RagState {
           clientMessageId: input.clientMessageId, createdAt, finishedAt: createdAt,
         },
       });
-      await tx.message.create({
+      const assistant = await tx.message.create({
         data: {
           id: assistantId, conversationId: id, role: 'assistant', status: 'generating',
           replyToMessageId: userId, replyToRole: 'user', createdAt, generationDeadlineAt: deadline,
@@ -97,7 +97,7 @@ export class RagState {
       const title = scope.autoTitle
         ? [...input.content.replace(/\s+/gu, ' ')].slice(0, 40).join('') : scope.title;
       await tx.conversation.update({ where: { id, ownerId, deletedAt: null }, data: { title, autoTitle: false, updatedAt: createdAt } });
-      return { turn: { conversationId: id, ownerId, knowledgeBaseId: scope.knowledgeBaseId, deadline, user, assistantId } };
+      return { turn: { conversationId: id, ownerId, knowledgeBaseId: scope.knowledgeBaseId, deadline, user, assistant } };
     });
     if (!result.turn) throw new ApiError(result.conflict);
     return result.turn;
@@ -124,13 +124,13 @@ export class RagState {
       signal.throwIfAborted();
       const [finished] = await tx.$queryRaw<{ finishedAt: Date }[]>`
         UPDATE messages SET content = ${answer.content}, status = 'completed', finished_at = clock_timestamp()
-        WHERE id = ${turn.assistantId}::uuid AND conversation_id = ${turn.conversationId}::uuid
+        WHERE id = ${turn.assistant.id}::uuid AND conversation_id = ${turn.conversationId}::uuid
           AND role = 'assistant' AND status = 'generating' AND generation_deadline_at > clock_timestamp()
         RETURNING finished_at AS "finishedAt"
       `;
       if (!finished) throw new ApiError('RAG_GENERATION_TIMEOUT');
       const citations = answer.citations.map(source => ({
-        id: randomUUID(), messageId: turn.assistantId, messageRole: 'assistant' as const, messageStatus: 'completed' as const,
+        id: randomUUID(), messageId: turn.assistant.id, messageRole: 'assistant' as const, messageStatus: 'completed' as const,
         chunkId: source.chunkId, sourceNumber: source.sourceNumber, sourceDocumentId: source.documentId,
         sourceContentVersion: source.contentVersion, sourceTitle: source.documentTitle,
         pageNumber: source.pageNumber, position: source.position,
@@ -139,7 +139,7 @@ export class RagState {
       await tx.conversation.update({
         where: { id: turn.conversationId, ownerId: turn.ownerId, deletedAt: null }, data: { updatedAt: finished.finishedAt },
       });
-      const assistant = await tx.message.findUniqueOrThrow({ where: { id: turn.assistantId, conversationId: turn.conversationId } });
+      const assistant = await tx.message.findUniqueOrThrow({ where: { id: turn.assistant.id, conversationId: turn.conversationId } });
       signal.throwIfAborted();
       return {
         userMessage: toMessage(turn.user),
@@ -156,14 +156,14 @@ export class RagState {
         ELSE ${status}::"MessageStatus" END,
         error_code = CASE WHEN m.generation_deadline_at <= instant.now THEN 'RAG_GENERATION_TIMEOUT' ELSE ${code} END,
         finished_at = instant.now
-      FROM instant WHERE m.id = ${turn.assistantId}::uuid AND m.conversation_id = ${turn.conversationId}::uuid
+      FROM instant WHERE m.id = ${turn.assistant.id}::uuid AND m.conversation_id = ${turn.conversationId}::uuid
         AND m.role = 'assistant' AND m.status = 'generating'
         AND EXISTS (SELECT 1 FROM conversations c WHERE c.id = m.conversation_id AND c.owner_id = ${turn.ownerId}::uuid)
       RETURNING error_code AS "errorCode"
     `;
     if (row) return row.errorCode;
     const current = await this.db.message.findUnique({
-      where: { id: turn.assistantId, conversationId: turn.conversationId, conversation: { ownerId: turn.ownerId } },
+      where: { id: turn.assistant.id, conversationId: turn.conversationId, conversation: { ownerId: turn.ownerId } },
       select: { errorCode: true },
     });
     return current?.errorCode ?? null;

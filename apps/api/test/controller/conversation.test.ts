@@ -31,13 +31,15 @@ describe('Conversation HTTP contract', () => {
     let called = 0;
     mockClassProperty(RagService, 'ask', async () => { called += 1; });
     const input = { content: 'Offline question', clientMessageId: randomUUID() };
-    const anonymous = await http().post(messages).send(input).expect(401);
-    assert.equal(anonymous.headers['cache-control'], 'no-store');
-    await http().post(messages).set('Cookie', cookie).set('Origin', 'https://example.invalid').send(input).expect(403);
-    await http().post(messages).set('Cookie', cookie).set('Origin', appEnv.appOrigin).send(input).expect(403);
-    await write(messages).send({ ...input, content: '😀'.repeat(501) }).expect(400);
-    await write(messages).send({ ...input, content: 'x'.repeat(9000) }).expect(413);
-    await write(messages).set('Content-Type', 'text/plain').send('ignored').expect(415);
+    for (const path of [messages, messages + '/stream']) {
+      const anonymous = await http().post(path).send(input).expect(401);
+      assert.equal(anonymous.headers['cache-control'], 'no-store');
+      await http().post(path).set('Cookie', cookie).set('Origin', 'https://example.invalid').send(input).expect(403);
+      await http().post(path).set('Cookie', cookie).set('Origin', appEnv.appOrigin).send(input).expect(403);
+      await write(path).send({ ...input, content: '😀'.repeat(501) }).expect(400);
+      await write(path).send({ ...input, content: 'x'.repeat(9000) }).expect(413);
+      await write(path).set('Content-Type', 'text/plain').send('ignored').expect(415);
+    }
     assert.equal(called, 0);
   });
 
