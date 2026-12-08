@@ -11,8 +11,8 @@
 | Day 7 | 实现 Dispatcher 和文件解析 | Dispatcher 领取、投递、重试和对账。Worker 解析 PDF、TXT 和 Markdown，验证发布确认丢失、过期租约、死信和消费幂等 |
 | Day 8 | 实现分块、Embedding、重新索引与向量检索 | 选择模型和维度，验证 Worker 原子发布当前版本、失败重试、RAG 版本与归属过滤、旧任务隔离 |
 | Day 9 | 实现 AI 摘要 | 支持摘要生成、查看、失败提示和重试，记录模型用量 |
-| Day 10 | 实现 RAG 问答 SSE | 接入 Fetch POST、`ReadableStream` 和心跳，验证提交后发送 `message.done`、取消上游 LLM、断线对账和显式重试 |
-| Day 11 | 完善对话和文档组织 | 支持对话列表、重命名、删除和历史回看，支持文档标签及筛选 |
+| Day 10 | Task 10 非流式 RAG 与对话（已完成） | 对话管理和历史、硅基流动生成、当前版本检索、引用原子发布与取消恢复 |
+| Day 11 | Task 11 接入 RAG SSE | 复用 Task 10 的核心状态与发布，接入 Fetch POST、`ReadableStream` 和心跳，验证提交后发送 `message.done` 及断线恢复 |
 | Day 12 | 实现统计与管理端 | 用户数据图表、系统摘要、账号启停和审计可用，管理权限测试通过 |
 | Day 13 | 联调与回归测试 | 完成跨用户、异步重试、输入异常与核心 E2E，核验错误与日志脱敏 |
 | Day 14 | 构建与发布演练 | 在隔离环境验证容器、迁移、同源 HTTPS、SSE 无缓冲、Worker 排空与 Outbox 恢复、Redis 用量和保留策略 |
@@ -69,7 +69,9 @@ Task 9 阶段验收完成。API 289 项、Web 60 项自动化测试、类型检�
 
 开发业务队列已授权启用。原有 8 条积压中，2 条成功发布索引，6 条按 `TASK_SUPERSEDED` 结算。用户于 2026-12-07 确认浏览器人工验收全部通过。Neon Development 偶发连接超时继续观察。迁移前内存快照丢失，完整业务摘要比对覆盖隔离验收前后。 [最终交付记录](../logs/daily/2026-12-07.md#task-9-最终交付)
 
-Task 10 将复用现有 Embedding Provider 和 `SemanticSearchService`，沿用已配置模型、会话与资源归属、当前发布版本和模型隔离约定。PDF、TXT 上传、OSS 及 AI 摘要留在后续计划。 [API 契约](API.md#语义搜索)
+## Task 10 非流式 RAG 与对话
+
+Task 10 已完成。对话管理、持久问答历史、来源元数据和生成状态恢复已接入。检索复用 Task 9 的 Embedding Provider 和 `SemanticSearchService`，独立的 ChatCompletion Provider 负责生成，版本变更会拒绝失效上下文的发布。Neon Development 迁移、真实模型问答、引用、多轮历史、数据隔离及资源清理均通过集中验收，用户确认桌面浏览器人工验收全部通过。Task 11 将复用 `RagEngine`、`RagState` 及上下文校验接入 SSE。PDF、TXT 上传、OSS 和 AI 摘要留在后续计划。 [最终交付记录](../logs/daily/2026-12-07.md#task-10-最终交付)
 
 ## 根目录脚本规划
 

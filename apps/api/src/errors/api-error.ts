@@ -18,6 +18,15 @@ const apiErrors = {
   DOCUMENT_INDEX_UNAVAILABLE: { status: HttpStatus.SERVICE_UNAVAILABLE, message: '文档索引和语义搜索暂不可用，请检查模型、队列和数据库配置' },
   EMBEDDING_SEARCH_FAILED: { status: HttpStatus.BAD_GATEWAY, message: '语义搜索暂时无法获取查询向量，请稍后重试' },
   EMBEDDING_SEARCH_TIMEOUT: { status: HttpStatus.GATEWAY_TIMEOUT, message: '语义搜索超时，请重试' },
+  CONVERSATION_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '对话不存在' },
+  CONVERSATION_BUSY: { status: HttpStatus.CONFLICT, message: '此对话已有问题正在生成' },
+  MESSAGE_ALREADY_SUBMITTED: { status: HttpStatus.CONFLICT, message: '问题已提交，请查看对话历史' },
+  RAG_UNAVAILABLE: { status: HttpStatus.SERVICE_UNAVAILABLE, message: '智能问答暂不可用，请检查检索及生成配置' },
+  RAG_GENERATION_FAILED: { status: HttpStatus.BAD_GATEWAY, message: '无法生成完整回答，请重试' },
+  RAG_INVALID_ANSWER: { status: HttpStatus.BAD_GATEWAY, message: '模型返回的回答或引用无法校验，请重试' },
+  RAG_GENERATION_TIMEOUT: { status: HttpStatus.GATEWAY_TIMEOUT, message: '生成超时，请重试' },
+  RAG_GENERATION_CANCELLED: { status: HttpStatus.CONFLICT, message: '生成已取消，可重新提问' },
+  RAG_CONTEXT_CHANGED: { status: HttpStatus.CONFLICT, message: '回答依据已变更，请重新提问' },
   TASK_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '文档任务不存在' },
   RATE_LIMITED: { status: HttpStatus.TOO_MANY_REQUESTS, message: '请稍后重试' },
   RATE_LIMITER_UNAVAILABLE: { status: HttpStatus.SERVICE_UNAVAILABLE, message: '登录暂不可用，请稍后重试' },
@@ -26,7 +35,7 @@ const apiErrors = {
 
 const detailFields = [
   'body', 'email', 'password', 'id', 'name', 'description', 'archive', 'query', 'search', 'status', 'cursor', 'limit',
-  'title', 'content', 'expectedContentVersion', 'topK',
+  'title', 'content', 'expectedContentVersion', 'topK', 'clientMessageId',
 ] as const;
 const detailReasons = [
   'required', 'invalid_type', 'invalid_format', 'too_short', 'too_long', 'local_part_too_long', 'unexpected_fields',

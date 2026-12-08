@@ -66,6 +66,24 @@ Neon Development 的偶发连接超时仍为观察项。Task 9 迁移经历史�
 2. 在知识库用自然语言提问，检查片段、相似度和来源文档链接。切换知识库时复查当前页面结果。保留空白文档、空搜索结果、错误提示和名称搜索的检查。
 3. 用另一个账户检查知识库隔离。只删除或归档本轮测试资料，再确认它们退出检索。失败重试可使用带有明确索引长度错误的专用文档验证按钮和任务状态，清理浏览器验收期间创建的记录。
 
+## Task 10 RAG 验收
+
+本地开发使用根目录服务端配置 `LLM_PROVIDER=siliconflow`、`LLM_BASE_URL=https://api.siliconflow.cn/v1`、`LLM_MODEL=Qwen/Qwen3.6-27B` 与 `LLM_API_KEY`。LLM 未配置时，对话历史及 Task 9 业务可继续使用。问答还依赖已配置的 Task 9 向量检索能力。测试应先在脱离运行实例的离线副本中执行。
+
+```powershell
+pnpm --filter @ai-knowledge-hub/api test:rag:integration --dry-run
+```
+
+下列步骤用于在获得授权的开发环境中复现集中验收。
+
+1. `pnpm --filter @ai-knowledge-hub/api test:rag:integration --model-preflight`。只发送一条非敏感控制输入，检查指定模型、JSON 输出及用量。
+2. `pnpm --filter @ai-knowledge-hub/api test:rag:integration --preflight`。只读核对已批准的 Neon Development pooled 和 direct、Task 9 迁移历史校验值和 1024 维 pgvector。将已有业务行数和摘要保存至忽略的 `dist/task10-neon-audit/before.json`。归档同名历史快照后才能重新捕获迁移前状态。
+3. 确认仅待应用 `20261207010000_add_rag_conversations` 后，对 Development direct 执行 `pnpm --filter @ai-knowledge-hub/api exec prisma migrate deploy --config prisma.config.ts`。运行 `test:rag:integration --post-migration` 校验新增约束、五条迁移历史与迁移前后摘要，再运行 `prisma migrate status --config prisma.config.ts`。
+4. `pnpm --filter @ai-knowledge-hub/api test:rag:integration --development`。上限为 4 次 Embedding 和 3 次生成。测试直接为合成 Markdown 创建已发布分块，按事先记录在 `dist/task10-neon-audit/fixture.json` 的 UUID 与归属清理。查证据不足与空库响应、引用、多轮历史、跨用户拒绝，并用模型替身和真库检查发布期间的版本变化与分块清理。运行期间停止正常开发 Worker。首次清理未验证时，使用同一清单运行 `test:rag:integration --cleanup-fixture`，已清零时该入口只读核对摘要和残留。
+5. 数据摘要与残留核对通过后，使用 `pnpm dev` 与 `pnpm --filter @ai-knowledge-hub/api dev:worker` 恢复开发服务。打开 `http://localhost:5173` 登录，在知识库文档页面进入「智能问答」。新建对话，针对已索引的合成 Markdown 提问及追问，检查完整回答、引用链接、刷新恢复与重命名。用空库验证固定回复。检查停止、重新提问、归档历史、文档更新后的来源状态和对话软删除。
+
+Task 10 开发阶段验收完成。2026-12-07 的真实模型、Neon Development 迁移、隔离问答和资源清理均通过，开发 API、Web 与 Worker 在集中验收后已恢复。用户确认第 5 步桌面浏览器人工验收全部通过。2026-12-08 最终交付沿用该次真库和真实模型验收记录。 [集中验收记录](../logs/daily/2026-12-07.md#task-10-真实-rag-集中验收) · [最终交付记录](../logs/daily/2026-12-07.md#task-10-最终交付)
+
 ## 开发 Redis 真库验收
 
 仓库内的 [开发 Redis 清单](../apps/api/scripts/redis-integration-config.ts) 仅包含 Task 5.4D-R1 只读探针确认的开发端点。Task 5.4D-R3-1 离线复核了根 `.env` 与 API 本地模式的配置。取得 R3-2 独立写入授权后，在本地进程环境中注入该开发实例的 `REDIS_URL`，依次运行 `pnpm --filter @ai-knowledge-hub/api run test:redis --development` 和 `pnpm --filter @ai-knowledge-hub/api run test:redis:faults --development`。第一条失败时停止。URL 必须使用 `rediss://`、清单中的精确主机和显式端口，并包含密码。脚本拒绝生产运行模式、未登记的目标和额外 CLI 参数。

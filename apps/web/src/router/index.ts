@@ -25,6 +25,10 @@ export function createAppRouter(pinia: Pinia, history: RouterHistory = createWeb
             path: 'knowledge-bases/:knowledgeBaseId/documents/:documentId', name: 'document-editor', props: true,
             component: () => import('@/views/Documents/Editor.vue'),
           },
+          {
+            path: 'knowledge-bases/:knowledgeBaseId/conversations/:conversationId?', name: 'conversations', props: true,
+            component: () => import('@/views/Conversations/index.vue'),
+          },
         ],
       },
       { path: '/:pathMatch(.*)*', redirect: '/app' },

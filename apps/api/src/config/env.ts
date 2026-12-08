@@ -1,6 +1,7 @@
 import { createSecretKey, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { inspect, parseEnv } from 'node:util';
+import { readChatCompletionConfig } from '../infrastructure/chat-completion/config.js';
 import { readEmbeddingConfig } from '../infrastructure/embedding/config.js';
 
 type AppEnvironment = 'development' | 'test' | 'production';
@@ -150,6 +151,7 @@ export function resolveAppEnv(workspaceEnv: NodeJS.Dict<string>, processEnv: Nod
     redisUrl: readRedisUrl(values.REDIS_URL, nodeEnv),
     documentQueueEnabled: nodeEnv !== 'test' && documentQueue === 'true',
     embedding: nodeEnv === 'test' ? undefined : readEmbeddingConfig(values),
+    chatCompletion: nodeEnv === 'test' ? undefined : readChatCompletionConfig(values),
     sessionCsrfKey,
     loginRateLimitKey,
     sessionTtlSeconds: readPositiveInteger(values.SESSION_TTL_SECONDS, 'SESSION_TTL_SECONDS', 604_800, 2_592_000),

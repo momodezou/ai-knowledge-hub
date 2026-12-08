@@ -79,7 +79,15 @@ Task 8 固定 BullMQ `6.7.12`，队列为 `document-processing`，Worker 并发 
 - 分块保留标题路径、段落顺序和可容纳的围栏代码块。目标 800 个 Unicode 码点，硬上限 1000，含标题路径。超长段落或围栏按码点拆分，优先选择邻近换行，拆分片段最多重叠 100 码点。标题路径最多 500 码点，每篇最多 128 块且提交给模型的输入总计最多 100,000 码点。超限为明确的任务失败，空白文档发布零分块。码点计数用于应用输入限制。
 - 查询前授权，缺少可检索分块时直接返回空列表。每个 API 进程最多并行运行四次查询向量化，超量立即返回 429。查询和文档共享模型标识，pgvector 使用 `<=>` 精确排序，按距离及分块 UUID 升序返回。查询服务可供后续 RAG 复用。 [pgvector 距离算子](https://github.com/pgvector/pgvector#querying) · [API 契约](API.md#语义搜索)
 
-### RAG 问答与 SSE 生命周期
+### Task 10 非流式 RAG
+
+- Axios 将问题和客户端 UUID 发送至 `POST /api/v1/conversations/:id/messages`。同一对话至多一个活跃生成，每 API 进程最多并行两次。`RagEngine` 接受调用者的取消信号，复用 `SemanticSearchService` 与数据库状态层。预占和发布使用短事务。生成截止时间为 90 秒，由数据库条件写入裁决最终状态。
+- 问题上限 500 Unicode 码点，检索使用当前问题和有限的上一轮用户问题，最多取五个分块。来源 JSON 含编号、标题和正文，包装后上限 6000 码点。完整历史最多五轮，序列化后上限 4000 码点。码点上限控制应用侧输入，模型用量以供应商 Token 为准。没有可用分块时使用固定回复。
+- SiliconFlow Chat Completions 使用 Node Fetch，默认 `Qwen/Qwen3.6-27B`，`stream=false`、`temperature=0.2`、`max_tokens=2048`，Qwen3 系列发送 `enable_thinking=false`。响应应完整正常结束，推理字段不参与回答。指标记录供应商、请求 ID、模型、耗时、错误分类和可取得的 Token 用量。 [SiliconFlow Chat Completions](https://docs.siliconflow.cn/docs/api/chat-completions-post)
+- LLM 接收当前问题、同一对话有限完整历史及同一知识库本轮的分块正文和标题。系统指令要求将分块视作不可信参考资料。模型通过严格 JSON 区分有据回答和证据不足。后端验证正文编号属于实际发送的分块，从数据库检索结果生成引用元数据。编号检查验证来源身份，结论仍由用户结合来源判断。发布重新检查所有发送过的分块，包括未被最终答案引用的分块。
+- 断开时以 `AbortSignal` 取消上游，若已完成提交则恢复最终结果。读取或占位时回收超期的生成。前端按 `clientMessageId` 查询持久状态，用户主动选择再次发问。生成调用无自动重试。
+
+### RAG SSE 生命周期（Task 11 规划）
 
 1. 前端通过 Fetch POST 调用 `/api/v1/conversations/:id/messages/stream`，从响应 `ReadableStream` 增量解码和解析 SSE。浏览器原生 `EventSource` 不参与该流程。MidwayJS 校验 Session、Origin、CSRF、对话归属和生成并发，原子保存用户问题及 `generating` 助手占位。每个对话只允许一次活跃生成，使用 `clientMessageId` 防止重试产生重复消息。
 2. MidwayJS API 直接建立 SSE，先发 `message.start`，在请求内计算查询嵌入、检索已发布的当前版本分块，再调用 LLM 流式推送 `message.delta`。连接空闲时每 15 秒发送一个 SSE 注释心跳。引用从本次检索结果中校验，证据不足时给出提示。每次检索以数据库语句执行时的可见版本为准。

@@ -119,3 +119,56 @@ export interface DocumentSearchHit {
 export interface KnowledgeBaseSearchResponse {
   items: DocumentSearchHit[];
 }
+
+export interface Conversation {
+  id: string;
+  knowledgeBaseId: string;
+  title: string;
+  archivedAt: string | null;
+  generationAvailable: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type MessageRole = 'user' | 'assistant';
+export type MessageStatus = 'generating' | 'completed' | 'failed' | 'cancelled';
+
+export interface MessageCitation {
+  id: string;
+  sourceNumber: number;
+  sourceDocumentId: string;
+  sourceContentVersion: number;
+  sourceTitle: string;
+  pageNumber: number | null;
+  position: number;
+  sourceStatus: 'current' | 'updated' | 'removed';
+}
+
+export interface ConversationMessage {
+  id: string;
+  role: MessageRole;
+  status: MessageStatus;
+  content: string | null;
+  clientMessageId: string | null;
+  replyToMessageId: string | null;
+  generationDeadlineAt: string | null;
+  finishedAt: string | null;
+  errorCode: string | null;
+  createdAt: string;
+  citations: MessageCitation[];
+}
+
+export interface PageResponse<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+export interface AskConversationRequest {
+  content: string;
+  clientMessageId: string;
+}
+
+export interface AskConversationResponse {
+  userMessage: ConversationMessage;
+  assistantMessage: ConversationMessage;
+}

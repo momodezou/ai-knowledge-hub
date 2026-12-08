@@ -13,9 +13,9 @@
 | `document_markdown_versions` | `document_id`, `content_version`, `content`, `created_at` | 复合主键 `(document_id, content_version)`。在线创建或编辑在保存时写入当前版本，上传 Markdown 的首版文本由解析任务写入。文本与索引分开存储 |
 | `document_chunks` | `id`, `document_id`, `content_version`, `position`, `content`, `page_number`, `token_count`, `embedding`, `embedding_model` | 属于文档，`(document_id, content_version, position)` 唯一。检索时限制文档归属、状态与当前版本 |
 | `document_summaries` | `id`, `document_id`, `content_version`, `model`, `content`, `created_at` | 按文档版本保存摘要。用户通过所属文档访问 |
-| `conversations` | `id`, `owner_id`, `knowledge_base_id`, `title`, `deleted_at`, `created_at`, `updated_at` | 会话关联同一用户的知识库。按 `owner_id` 和更新时间索引 |
+| `conversations` | `id`, `owner_id`, `knowledge_base_id`, `title`, `auto_title`, `deleted_at`, `created_at`, `updated_at` | 复合外键关联同一用户的知识库。按所有者、知识库、删除状态、更新时间及 ID 查询 |
 | `messages` | `id`, `conversation_id`, `role`, `content`, `status`, `client_message_id`, `reply_to_message_id`, `generation_deadline_at`, `finished_at`, `error_code`, `created_at` | 用户消息创建时为 `completed`，其 `client_message_id` 在对话内唯一。助手消息关联同对话内的用户消息，从 `generating` 进入 `completed`、`cancelled` 或 `failed`。同一对话至多一条 `generating`。按 `conversation_id`, `created_at`, `id` 稳定分页 |
-| `message_citations` | `id`, `message_id`, `chunk_id`, `source_document_id`, `source_content_version`, `source_title`, `page_number`, `position` | 随已完成的助手消息原子写入。分块清理可将 `chunk_id` 置空，保留版本与展示元数据。旧版本或已删除来源在历史中标明 |
+| `message_citations` | `id`, `message_id`, `source_number`, `chunk_id`, `source_document_id`, `source_content_version`, `source_title`, `page_number`, `position` | 随已完成的助手消息原子写入。来源编号在消息内唯一。分块清理可将 `chunk_id` 置空，保留版本与展示元数据。旧版本或已删除来源在历史中标明 |
 | `tags` | `id`, `owner_id`, `name`, `normalized_name` | `(owner_id, normalized_name)` 唯一 |
 | `document_tags` | `document_id`, `tag_id`, `owner_id` | 文档与标签的多对多映射，复合约束确保同属一个用户 |
 | `async_tasks` | `id`, `owner_id`, `type`, `resource_id`, `resource_version`, `status`, `run_token`, `run_lease_expires_at`, `error_code`, `created_at`, `updated_at` | 保存业务任务状态。索引任务按文档、内容版本和任务类型限制最多一个 `queued` 或 `running` 任务。执行租约用于校验写入者 |
@@ -69,7 +69,9 @@ Task 8 复用 Task 7 的表、索引和约束。Dispatcher 仅领取已注册处
 
 - 登录使用 `crypto.randomBytes(32)` 生成 Base64URL 令牌。数据库保存令牌文本的 SHA-256 摘要。Middleware 检查绝对过期时间 `expires_at`、撤销标记 `revoked_at` 和账号状态。退出仅撤销当前会话，停用账户撤销该账户所有会话，重新启用后重新登录。CSRF Token 由服务端密钥和会话 ID 派生，随会话过期、撤销或轮换失效。Cookie 属性及 Origin 校验见 [API 设计](API.md)。
 - 登录事务锁定当前用户行并复核账号状态和已经验证的密码摘要，随后撤销浏览器携带的有效旧会话并创建新会话。Cookie 在事务完成后签发。当前用户查询仅使用只读查找，过期、已撤销与停用账号的会话均不认证，读取不会更新 `expires_at`。
-- SSE 开启前在同一事务保存用户问题和 `generating` 助手占位。终态只允许从 `generating` 条件更新一次。成功事务保存助手正文与引用，取消和失败仅保存状态及必要错误元数据。超过 `generation_deadline_at` 的占位由 API 回收为 `failed`。构造历史上下文时排除失败、取消和生成中的助手消息。
+- Task 10 迁移 `20261207010000_add_rag_conversations` 建立对话、消息和引用表。消息角色的复合自引用外键保证助手问题属于同一对话。部分唯一索引限制每轮客户端 ID、每个问题的助手数量和每个对话的活跃生成。检查约束限定角色字段及状态组合，引用的复合外键仅接受完成的助手消息。对话排序和消息排序均使用毫秒精度时间与 UUID。 [迁移 SQL](../apps/api/prisma/migrations/20261207010000_add_rag_conversations/migration.sql)
+- 接受生成时，同一事务保存用户问题及带绝对截止时间的 `generating` 助手占位。成功事务依次锁知识库、对话、按 ID 排序的文档和分块，校验所有发送给模型的资料，然后写入正文、引用、终态与对话更新时间。取消、失败及超期回收均使用以 `generating` 为前提的条件更新。历史上下文只读取完整问答。引用展示根据授权范围实时查来源状态，保留历史标题和版本。
+- 2026-12-07，Neon Development 已应用 Task 10 唯一新增迁移。pooled 与 direct 身份、pgvector 0.8.7、五条迁移校验值以及 Prisma 迁移状态均通过复核。迁移前后分别保存脱敏行数与摘要。验证三张新增表、五个外键、五项 CHECK、三个部分唯一索引，并在真实库验证旧分块删除后引用的 `chunk_id` 置空且保留历史元数据。 [验收记录](../logs/daily/2026-12-07.md#task-10-真实-rag-集中验收)
 
 ## 向量与迁移
 

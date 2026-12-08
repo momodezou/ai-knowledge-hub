@@ -197,7 +197,10 @@ async function submitCreate() {
           <h1 id="documents-title">{{ base.name }}</h1>
           <p class="document-meta">{{ base.documentCount }} 篇文档<span v-if="base.archivedAt"> · 已归档，只读</span></p>
         </div>
-        <el-button v-if="!base.archivedAt" type="primary" @click="openCreate">新建 Markdown</el-button>
+        <div class="document-actions">
+          <RouterLink :to="{ name: 'conversations', params: { knowledgeBaseId } }">智能问答</RouterLink>
+          <el-button v-if="!base.archivedAt" type="primary" @click="openCreate">新建 Markdown</el-button>
+        </div>
       </header>
       <SemanticSearch v-if="!base.archivedAt" :knowledge-base-id="knowledgeBaseId" />
       <form class="document-actions search" role="search" @submit.prevent="search = searchInput.trim()">

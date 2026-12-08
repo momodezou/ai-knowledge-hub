@@ -55,6 +55,18 @@ enum OutboxState {
   dead_letter
 }
 
+enum MessageRole {
+  user
+  assistant
+}
+
+enum MessageStatus {
+  generating
+  completed
+  failed
+  cancelled
+}
+
 model User {
   id             String          @id @db.Uuid
   email          String          @unique
@@ -79,6 +91,7 @@ model KnowledgeBase {
   updatedAt   DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
   owner       User       @relation(fields: [ownerId], references: [id])
   documents   Document[]
+  conversations Conversation[]
 
   @@unique([id, ownerId])
   @@index([ownerId, updatedAt(sort: Desc), id(sort: Desc)])
@@ -133,9 +146,70 @@ model DocumentChunk {
   embedding      Unsupported("vector(1024)")
   embeddingModel String                  @map("embedding_model")
   version        DocumentMarkdownVersion @relation(fields: [documentId, contentVersion], references: [documentId, contentVersion], onDelete: Cascade)
+  citations      MessageCitation[]
 
   @@unique([documentId, contentVersion, position])
   @@map("document_chunks")
+}
+
+model Conversation {
+  id              String        @id @default(uuid()) @db.Uuid
+  ownerId         String        @map("owner_id") @db.Uuid
+  knowledgeBaseId String        @map("knowledge_base_id") @db.Uuid
+  title           String        @default("新对话") @db.VarChar(100)
+  autoTitle       Boolean       @default(true) @map("auto_title")
+  deletedAt       DateTime?     @map("deleted_at") @db.Timestamptz(3)
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  knowledgeBase   KnowledgeBase @relation(fields: [knowledgeBaseId, ownerId], references: [id, ownerId])
+  messages        Message[]
+
+  @@index([ownerId, knowledgeBaseId, deletedAt, updatedAt(sort: Desc), id(sort: Desc)], map: "conversations_list_idx")
+  @@map("conversations")
+}
+
+model Message {
+  id                   String            @id @default(uuid()) @db.Uuid
+  conversationId       String            @map("conversation_id") @db.Uuid
+  role                 MessageRole
+  content              String?
+  status               MessageStatus
+  clientMessageId      String?           @map("client_message_id") @db.Uuid
+  replyToMessageId     String?           @map("reply_to_message_id") @db.Uuid
+  replyToRole          MessageRole?      @map("reply_to_role")
+  generationDeadlineAt DateTime?         @map("generation_deadline_at") @db.Timestamptz(3)
+  finishedAt           DateTime?         @map("finished_at") @db.Timestamptz(3)
+  errorCode            String?           @map("error_code")
+  createdAt            DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  conversation         Conversation      @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  replyTo              Message?          @relation("MessageReplies", fields: [conversationId, replyToMessageId, replyToRole], references: [conversationId, id, role], onDelete: NoAction, onUpdate: NoAction)
+  replies              Message[]         @relation("MessageReplies")
+  citations            MessageCitation[]
+
+  @@unique([conversationId, id, role])
+  @@unique([id, role, status])
+  @@index([conversationId, createdAt(sort: Desc), id(sort: Desc)], map: "messages_history_idx")
+  @@map("messages")
+}
+
+model MessageCitation {
+  id                   String        @id @default(uuid()) @db.Uuid
+  messageId            String        @map("message_id") @db.Uuid
+  messageRole          MessageRole   @default(assistant) @map("message_role")
+  messageStatus        MessageStatus @default(completed) @map("message_status")
+  sourceNumber         Int           @map("source_number")
+  chunkId              String?       @map("chunk_id") @db.Uuid
+  sourceDocumentId     String        @map("source_document_id") @db.Uuid
+  sourceContentVersion Int           @map("source_content_version")
+  sourceTitle          String        @map("source_title") @db.VarChar(200)
+  pageNumber           Int?          @map("page_number")
+  position             Int
+  message              Message       @relation(fields: [messageId, messageRole, messageStatus], references: [id, role, status], onDelete: Cascade, onUpdate: NoAction)
+  chunk                DocumentChunk? @relation(fields: [chunkId], references: [id], onDelete: SetNull)
+
+  @@unique([messageId, sourceNumber])
+  @@index([chunkId])
+  @@map("message_citations")
 }
 
 model AsyncTask {

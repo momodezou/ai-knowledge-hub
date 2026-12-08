@@ -10,6 +10,9 @@ const maxJsonBytes = maxMarkdownBytes * 6 + 4096;
 const createPath = /^\/api\/v1\/knowledge-bases\/[^/]+\/documents\/markdown\/?$/;
 const savePath = /^\/api\/v1\/documents\/[^/]+\/content\/?$/;
 const searchPath = /^\/api\/v1\/knowledge-bases\/[^/]+\/search\/?$/;
+const conversationCollections = /^\/api\/v1\/knowledge-bases\/[^/]+\/conversations\/?$/;
+const conversationDetail = /^\/api\/v1\/conversations\/[^/]+\/?$/;
+const conversationMessages = /^\/api\/v1\/conversations\/[^/]+\/messages\/?$/;
 
 @Middleware()
 export class MarkdownRequestMiddleware {
@@ -21,6 +24,10 @@ export class MarkdownRequestMiddleware {
       if (ctx.method === 'POST' && searchPath.test(ctx.path)) {
         ctx.disableBodyParser = true;
         ctx.set('Cache-Control', 'no-store');
+      }
+      if (conversationCollections.test(ctx.path) || conversationDetail.test(ctx.path) || conversationMessages.test(ctx.path)) {
+        ctx.set('Cache-Control', 'no-store');
+        if (ctx.method === 'POST' || ctx.method === 'PATCH') ctx.disableBodyParser = true;
       }
       return next();
     };

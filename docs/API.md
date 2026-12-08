@@ -47,7 +47,8 @@
 | Markdown | `POST /knowledge-bases/{id}/documents/markdown`, `GET/PATCH /documents/{id}/content` | 在线创建、读取当前 Markdown 文本和保存新版本 |
 | 标签 | `GET/POST /tags`, `PATCH/DELETE /tags/{id}`, `PUT /documents/{id}/tags` | 标签管理与替换文档的标签集合 |
 | 摘要 | `GET/POST /documents/{id}/summary` | 读取当前版本摘要或排队生成 |
-| 对话与 RAG | `GET/POST /knowledge-bases/{id}/conversations`, `GET/PATCH/DELETE /conversations/{id}`, `GET /conversations/{id}/messages`, `POST /conversations/{id}/messages/stream` | 管理对话、查询持久化消息和实时接收问答 SSE |
+| 对话与 RAG | `GET/POST /knowledge-bases/{id}/conversations`, `GET/PATCH/DELETE /conversations/{id}`, `GET/POST /conversations/{id}/messages` | Task 10 管理对话、查询持久化消息和生成完整 JSON 答案 |
+| RAG SSE（Task 11） | `POST /conversations/{id}/messages/stream` | 规划中的增量传输入口 |
 | 异步任务 | `GET /tasks/{id}` | 查询自己文档任务的类型、版本、状态和公开错误码 |
 | 统计 | `GET /stats/overview`, `GET /stats/activity` | 当前用户汇总与指定日期范围内的趋势 |
 | 管理端 | `GET /admin/users`, `PATCH /admin/users/{id}`, `GET /admin/stats`, `GET /admin/tasks`, `GET /admin/audit-logs` | 权限校验后提供账号管理、系统汇总、失败任务和审计 |
@@ -163,7 +164,37 @@
 
 他人的知识库返回 `404 KNOWLEDGE_BASE_NOT_FOUND`，归档返回 `409 KNOWLEDGE_BASE_ARCHIVED`。未配置能力返回 `503 DOCUMENT_INDEX_UNAVAILABLE`，查询并发或上游限流返回 `429 RATE_LIMITED`，模型失败返回 `502 EMBEDDING_SEARCH_FAILED`，模型超时返回 `504 EMBEDDING_SEARCH_TIMEOUT`。
 
-## RAG 问答 SSE
+## 对话与非流式 RAG（Task 10）
+
+所有接口按当前 Cookie Session 限定所有者，响应设置 `Cache-Control: no-store`。写请求校验 `Origin` 和 `X-CSRF-Token`。POST 和 PATCH 接受最多 8 KiB 的未压缩 UTF-8 JSON，拒绝未知字段。ID 使用 UUID，标题去掉首尾空白后为 1–100 个 Unicode 码点。
+
+| 方法及路径 | 请求及成功响应 |
+| --- | --- |
+| `GET /knowledge-bases/{id}/conversations` | `200`，按 `updatedAt DESC, id DESC`，返回 `data: { items, nextCursor }` |
+| `POST /knowledge-bases/{id}/conversations` | `{}` 或 `{ "title": "标题" }`，返回 `201` 及对话。默认标题为“新对话”，首次提问取问题的前 40 个码点作为标题，手动标题优先 |
+| `GET /conversations/{id}` | `200` 及对话 |
+| `PATCH /conversations/{id}` | `{ "title": "标题" }`，返回 `200` 及对话 |
+| `DELETE /conversations/{id}` | `204`，对话软删除 |
+| `GET /conversations/{id}/messages` | `200`，按 `createdAt DESC, id DESC`，返回 `data: { items, nextCursor }` |
+| `POST /conversations/{id}/messages` | `{ "content": "问题", "clientMessageId": "<UUID>" }`，返回 `201` 及 `data: { userMessage, assistantMessage }` |
+
+分页使用不透明的 `cursor` 和默认 `20`、范围 `1–100` 的 `limit`。消息读取可单独传 `clientMessageId`，按用户消息、助手消息的顺序返回该轮持久状态。还未入库时 `items` 为空。按 ID 查询时 `nextCursor` 为 `null`。对话返回 `id`、`knowledgeBaseId`、`title`、`archivedAt`、`generationAvailable`、`createdAt`、`updatedAt`。归档知识库保留历史读取，所有写入返回 `409 KNOWLEDGE_BASE_ARCHIVED`。跨用户及已删除对话返回 `404 CONVERSATION_NOT_FOUND`。
+
+问题去掉首尾空白后为 1–500 个 Unicode 码点。用户消息为 `completed`。助手消息带 `replyToMessageId`、`generationDeadlineAt`、`finishedAt`、`status` 和 `errorCode`，仅完成后返回完整正文与 `citations`。引用提供 `sourceNumber`、`sourceDocumentId`、`sourceContentVersion`、`sourceTitle`、`pageNumber`、`position` 和 `sourceStatus`。状态为 `current`、`updated` 或 `removed`。客户端打开来源仍通过文档权限检查。Markdown 页码为 `null`，位置从 0 开始。
+
+| 状态 | 公开错误 |
+| --- | --- |
+| `409` | `MESSAGE_ALREADY_SUBMITTED` 重复问题，`CONVERSATION_BUSY` 对话正生成时提问或删除，`RAG_CONTEXT_CHANGED` 资料变更，`RAG_GENERATION_CANCELLED` 取消 |
+| `429` | `RATE_LIMITED` 进程并发已满或服务限流 |
+| `502` | `RAG_GENERATION_FAILED` 生成失败，`RAG_INVALID_ANSWER` 回答或引用不符合契约 |
+| `503` | `RAG_UNAVAILABLE` 生成或索引配置不可用 |
+| `504` | `RAG_GENERATION_TIMEOUT` 超过截止时间 |
+
+重复、并发、模型配置不可用等接受前的错误不会创建消息。已接受的生成失败会保留问题，以及无正文、无引用的 `failed` 或 `cancelled` 助手消息。网络中断后使用 `GET .../messages?clientMessageId=...` 确认持久状态。用户可主动用新 UUID 提问。没有可用资料时返回固定的依据不足答复与空引用。
+
+## RAG 问答 SSE（Task 11）
+
+以下为 Task 11 的规划契约，复用 Task 10 的授权、上下文处理、占位和最终发布。
 
 `POST /api/v1/conversations/:id/messages/stream` 接收 JSON `{ "content": "问题", "clientMessageId": "<UUID>" }`。前端通过 Fetch POST 携带同源 Cookie、`X-CSRF-Token` 与 `Accept: text/event-stream`，从响应 `ReadableStream` 增量解码和解析，浏览器原生 `EventSource` 不参与。鉴权、对话归属、参数和并发校验在开启流前完成，失败使用统一 HTTP JSON 响应。`clientMessageId` 在对话内去重，重复提交返回 `409`。每个对话同时只接受一次生成。
 
