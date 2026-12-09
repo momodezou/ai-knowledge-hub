@@ -246,9 +246,9 @@ async function integration(databaseUrl: string, redisUrl: string, config: Embedd
   bases.prisma = documents.prisma;
   const log = (message: string) => console.log(message);
 
-  async function startWorker() {
+  async function startWorker(outboxEventIds: readonly string[]) {
     worker = new WorkerRuntime(register => {
-      startDocumentQueue(register, db, queueConfig, handlers, log, f.owner.id);
+      startDocumentQueue(register, db, queueConfig, handlers, log, { mode: 'isolated', ownerId: f.owner.id, outboxEventIds });
     });
     await worker.start();
   }
@@ -273,6 +273,7 @@ async function integration(databaseUrl: string, redisUrl: string, config: Embedd
     log(`Isolated fixture owner and queue suffix: ${f.owner.id}`);
     await seed(db, f);
     const created = [];
+    const outboxEventIds = [];
     for (const topic of topics) {
       const record = await documents.createMarkdown(f.owner.id, f.baseId, topic);
       confirmedIds.push(record.id);
@@ -281,8 +282,9 @@ async function integration(databaseUrl: string, redisUrl: string, config: Embedd
         event.documentId === record.id && event.contentVersion === 1 && event.task.status === 'queued' &&
         event.task.ownerId === f.owner.id, 'Document creation did not atomically stage its task and Outbox event');
       created.push(record);
+      outboxEventIds.push(event.id);
     }
-    await startWorker();
+    await startWorker(outboxEventIds);
     for (const [i, record] of created.entries()) {
       await waitUntilIndexed(db, f, record.taskId, 1, provider.modelId, topics[i].content);
     }
@@ -312,7 +314,11 @@ async function integration(databaseUrl: string, redisUrl: string, config: Embedd
     check(await db.documentChunk.count({ where: { documentId: vue.id, contentVersion: 1 } }) > 0,
       'The fixture needs a retained old vector to verify exclusion');
     check((await search(query)).items.every(hit => hit.documentId !== vue.id), 'An old vector was searchable after save');
-    await startWorker();
+    const savedEvent = await db.outboxEvent.findUniqueOrThrow({
+      where: { taskId: saved.taskId, documentId: vue.id, contentVersion: 2, task: { ownerId: f.owner.id } },
+      select: { id: true },
+    });
+    await startWorker([savedEvent.id]);
     await waitUntilIndexed(db, f, saved.taskId, 2, provider.modelId, secondContent);
     const after = (await search(query)).items.filter(hit => hit.documentId === vue.id);
     reportSearch(query, after);

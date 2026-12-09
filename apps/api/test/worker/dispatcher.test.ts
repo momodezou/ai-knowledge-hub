@@ -61,7 +61,7 @@ describe('Document Outbox dispatcher', () => {
     const statements: { sql: string; values: unknown[] }[] = [];
     const store = new OutboxStore({
       async $queryRaw(statement: typeof statements[number]) { statements.push(statement); return []; },
-    } as unknown as DatabaseClient);
+    } as unknown as DatabaseClient, { mode: 'global' });
     await store.claim([], 'deliver');
     assert.equal(statements.length, 0);
     await store.claim(['reindex_document'], 'deliver');

@@ -66,6 +66,24 @@ Neon Development 的偶发连接超时仍为观察项。Task 9 迁移经历史�
 2. 在知识库用自然语言提问，检查片段、相似度和来源文档链接。切换知识库时复查当前页面结果。保留空白文档、空搜索结果、错误提示和名称搜索的检查。
 3. 用另一个账户检查知识库隔离。只删除或归档本轮测试资料，再确认它们退出检索。失败重试可使用带有明确索引长度错误的专用文档验证按钮和任务状态，清理浏览器验收期间创建的记录。
 
+### Task 12.3 隔离索引验收方案
+
+1. 在获批的 Development 环境核对 pooled 和 direct 目标、当前完整迁移历史及 Upstash TLS。记录既有业务数据摘要和默认队列计数。为本轮生成 UUID、专用 Redis 前缀和测试记录清单。保存合成 Markdown 后，从任务读取对应 Outbox UUID，并核验归属、文档和版本。
+2. 使用 `OutboxStore` 的 `isolated` 模式，传入归属与确切 Outbox UUID 白名单。用相同专属前缀创建真实 BullMQ Queue 和 Worker。以 `DocumentProcessor`、`TaskStore` 和 `createDocumentHandlers` 运行真实索引路径。Embedding 替身仅为测试文档返回确定性的非零 1024 维向量，外部模型调用数应为 0。先等待生产者、消费者就绪，再验证 R1 收发和 R2 同 ID 去重。为 R3 的独立任务注入一次可重试的 Embedding 错误，观察 `queued` 回退、BullMQ 退避和第二次成功。
+3. 为 R4 另设隔离事件。使首次 `Queue.add` 成功后模拟确认丢失，并在消费者执行前等待投递租约到期。再次领取时应查到相同 Job ID 并确认 `published`。恢复消费后核对两个租约都已释放，已成功任务的重复消费保持终态及分块原样。
+4. 在验收入口包裹 `OutboxStore.claim`、`Queue.add`、处理器入口和 `TaskStore.finish`，用单调时钟记录各段耗时及尝试次数。`finish` 计时从调用开始到事务返回，覆盖连接获取、锁定、写入和提交。始终委托给原 `finish`，使用默认 Worker 的查询超时和默认 Prisma 事务配置。若发生 `P2028`，在异常交回处理器前记录错误码和该次耗时，再核对回滚后的文档、分块和任务状态。最终核对 `ready`、`indexedVersion` 等于当前版本，`DocumentChunk` 的版本、数量、模型和内容与替身输入一致。
+5. 停止验收 Dispatcher 并排空 Worker，按清单清理本轮数据库记录和专用 Redis 队列。确认两端零残留后，比对业务数据摘要和默认队列计数。
+
+Task 8 入口适用于队列行为验证，测试文档索引版本为空。Task 9 入口需要真实模型。两个入口保留各自的历史开发验收基线。Task 12.3 的隔离方案已完成 PGlite 回归及真实 Neon Development 和开发 Upstash 验收。 [离线用例](../apps/api/test/worker/outbox-store.test.ts)
+
+#### Task 12.3 验收结果
+
+- **Phase 3.2 完成。** 真实 BullMQ 验证了同归属 Outbox 白名单、投递、消费、同 ID 去重、退避重试及租约恢复。隔离测试资源零残留，业务数据摘要和默认队列计数一致。 [Phase 3.2 记录](../logs/daily/2026-12-09.md#task-123-phase-32-真实-bullmq-隔离集成验收)
+- **Phase 4 完成。** 默认 Worker 处理链在专属队列和 UUID 白名单范围内完成真实模型索引、语义搜索和 AiLog 核验。默认 5 秒事务配置下，`TaskStore.finish()` 实测 2,094.7 ms，未发生 `P2028`。使用同一真实 Embedding 模型调用 2 次，共 41 Token。 [Phase 4 记录](../logs/daily/2026-12-09.md#task-123-phase-4-真实模型索引闭环验收)
+- **Phase 5 完成。** 用户确认开发环境人工验收 25/25 PASS，涵盖桌面端、移动端和 Network 检查。 [Phase 5 记录](../logs/daily/2026-12-09.md#task-123-phase-5-人工验收)
+
+Task 12.3 功能与开发验收完成，Git 最终交付待执行。生产发布和部署演练继续按对应流程推进。 [最终验收摘要](../logs/daily/2026-12-09.md#task-123-final-acceptance)
+
 ## Task 10 RAG 验收
 
 本地开发使用根目录服务端配置 `LLM_PROVIDER=siliconflow`、`LLM_BASE_URL=https://api.siliconflow.cn/v1`、`LLM_MODEL=Qwen/Qwen3.6-27B` 与 `LLM_API_KEY`。LLM 未配置时，对话历史及 Task 9 业务可继续使用。问答还依赖已配置的 Task 9 向量检索能力。测试应先在脱离运行实例的离线副本中执行。

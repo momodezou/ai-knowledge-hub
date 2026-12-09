@@ -154,6 +154,7 @@ Task 5.2R-Fix 增加 pg 本地协议替身测试，验证挂起查询后的连�
 - 独立验收入口支持 `--dry-run` 离线核对开发目标与隔离范围。获授权后，`--development` 使用专属队列和测试资源。 [执行说明](DEPLOYMENT.md#文档队列与验收)
 - 2026-12-06 根目录回归通过 API 270 项和 Web 55 项。API、Worker、Web 与独立验收入口 TypeScript 检查、根目录生产构建和冻结锁文件离线安装通过。 [开发日志](../logs/daily/2026-12-06.md#task-8-bullmq-与-outbox-dispatcher)
 - 编译后的 Worker 在默认门禁下正常退出。使用临时内存 PostgreSQL（PGlite）验证实际领取、租约恢复、投递确认恢复、执行令牌保护、过时任务收尾及缺失 Job 对账 SQL。
+- Task 12.3 Phase 3.1 用 PGlite 验证同归属 A/B 事件。白名单仅包含 A 时，初次领取、过期投递恢复、对账和持有效令牌的写回都保持 B 原样。空白名单拒绝初始化，全局模式可处理 A 与 B。离线索引用例使用确定性 Embedding 替身，直接调用 `DocumentProcessor` 模拟两次交付，验证原 `TaskStore.finish` 发布向量及 `indexedVersion`。Phase 3.2 随后通过真实 BullMQ 退避和 Neon 发布计时验收。 [Phase 3.2 记录](../logs/daily/2026-12-09.md#task-123-phase-32-真实-bullmq-隔离集成验收)
 
 ### Task 8 开发环境集成验收
 
@@ -205,8 +206,18 @@ Task 5.2R-Fix 增加 pg 本地协议替身测试，验证挂起查询后的连�
 - API 使用 PGlite 重放迁移，验证用户聚合隔离、软删除历史、Asia/Shanghai 日界和零值补齐、管理员 Session 和角色检查、Origin/CSRF、同状态幂等、会话撤销、启用后旧 Session 失效，以及审计写失败时的事务回滚。
 - 使用带微秒的固定数据验证组合游标，覆盖邮箱搜索、审计筛选、失败任务公开字段和非法分页参数。对个人汇总、趋势、系统汇总以及用户、失败任务、审计三种分页 SQL 运行 `EXPLAIN ANALYZE`。真实数据分布和真实开发库的查询计划在单独验收阶段核对。
 - Provider 与队列替身验证调用关联、实报用量、取消、超时、写入失败、容量限制与关停。Web 验证图表输入数据、加载、空结果、异常与重试、管理员导航及直达保护、启停、游标和筛选。
-- Neon Development 迁移、真实统计和管理员接口、AI 用量及故障隔离已核验。文档索引的真实模型与数据库发布通过隔离投递适配器验证，默认 Worker 的 BullMQ 投递及发布事务待复验。浏览器人工验收待用户进行。 [集中验收记录](../logs/daily/2026-12-08.md#task-122-真实集中验收)
+- Task 12.2 已核验 Neon Development 迁移、真实统计和管理员接口、AI 用量及故障隔离。当时使用隔离投递适配器验证真实模型与数据库发布。Task 12.3 随后通过真实 BullMQ、默认 Worker 处理链及浏览器人工验收。 [Task 12.2 集中验收记录](../logs/daily/2026-12-08.md#task-122-真实集中验收) · [Task 12.3 最终验收](../logs/daily/2026-12-09.md#task-123-final-acceptance)
 - 最终交付重新运行根目录测试，API 323 项和 Web 75 项通过。API、Worker、Web TypeScript、Prisma Schema 和生产构建通过。Worker 任务锁的回归断言通过，锁与用量日志的任务外键兼容。 [最终交付](../logs/daily/2026-12-08.md#task-12-最终交付)
+
+### Task 12.3 最终验收
+
+| 阶段 | 结果 |
+| --- | --- |
+| Phase 3.2 | 完成。真实 BullMQ 通过白名单领取、对账、同 ID 去重、过期租约恢复及失败退避重试验证，隔离资源零残留 |
+| Phase 4 | 完成。默认 Worker 处理链在隔离范围完成真实索引、语义搜索和 AiLog 核对。`TaskStore.finish()` 耗时 2,094.7 ms，默认 5 秒事务内未发生 `P2028`。真实 Embedding 调用 2 次，共 41 Token |
+| Phase 5 | 完成。用户确认人工验收 25/25 PASS，覆盖业务主流程、桌面端、移动端及 Network 检查 |
+
+最终仓库检查通过 API 329 项、Web 75 项，API 总数含 Worker 专项 30 项。API、Worker、Web 与两个验收脚本的 TypeScript 检查、Prisma Schema 校验及生产构建均通过。Vite 统计页面产物为 539.50 kB，保留非阻塞体积告警。Task 12.3 功能与验收完成，Git 最终交付待执行。 [人工验收](../logs/daily/2026-12-09.md#task-123-phase-5-人工验收) · [最终验收摘要](../logs/daily/2026-12-09.md#task-123-final-acceptance)
 
 ## 验收标准
 

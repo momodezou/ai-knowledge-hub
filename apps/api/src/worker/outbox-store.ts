@@ -6,6 +6,9 @@ import { batchSize, dispatchAttempts, leaseMs, type DocumentJob } from '../infra
 import { failIndexTask, hasRunLease, isCurrent, isTerminal, lockTaskContext, matchesWork, settleTask } from './task-store.js';
 
 export type DispatchMode = 'deliver' | 'reconcile';
+type IsolatedOutboxScope = { mode: 'isolated'; ownerId: string; outboxEventIds: readonly string[] };
+export type OutboxScope = { mode: 'global' } | IsolatedOutboxScope;
+
 export interface OutboxClaim extends DocumentJob {
   type: DocumentTaskType;
   state: OutboxState;
@@ -18,25 +21,32 @@ export type DispatchError = 'QUEUE_UNAVAILABLE' | 'JOB_STATE_UNKNOWN' | 'DELIVER
   'JOB_MISSING' | 'JOB_TERMINATED' | 'TASK_SUPERSEDED' | 'TASK_MISMATCH' | 'TASK_FINISHED';
 
 export const recheckMs = 60_000;
-
-function leaseWhere(claim: OutboxClaim) {
-  return { id: claim.outboxEventId, state: claim.state, leaseToken: claim.leaseToken };
-}
-
-function canAdvance(claim: OutboxClaim, tx: Prisma.TransactionClient) {
-  return tx.$queryRaw<Array<{ id: string }>>`
-    SELECT id FROM outbox_events WHERE id = ${claim.outboxEventId}::uuid AND state = ${claim.state}::"OutboxState"
-      AND lease_token = ${claim.leaseToken}::uuid AND lease_expires_at > clock_timestamp() FOR UPDATE
-  `;
-}
+const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export class OutboxStore {
-  constructor(private readonly db: DatabaseClient, private readonly ownerId?: string) {}
+  private readonly isolatedScope?: IsolatedOutboxScope;
+
+  constructor(private readonly db: DatabaseClient, scope: OutboxScope) {
+    if (scope.mode === 'global') return;
+    if (scope.mode !== 'isolated') throw new Error('Unknown Outbox scope.');
+    const outboxEventIds = [...scope.outboxEventIds];
+    if (typeof scope.ownerId !== 'string' || !uuidPattern.test(scope.ownerId) || !outboxEventIds.length ||
+        outboxEventIds.some(id => typeof id !== 'string' || !uuidPattern.test(id))) {
+      throw new Error('Isolated Outbox scope requires an owner UUID and a non-empty list of Outbox UUIDs.');
+    }
+    this.isolatedScope = {
+      mode: 'isolated', ownerId: scope.ownerId.toLowerCase(),
+      outboxEventIds: [...new Set(outboxEventIds.map(id => id.toLowerCase()))],
+    };
+  }
+
+  allowsJob(outboxEventId: string): boolean {
+    return !this.isolatedScope || this.isolatedScope.outboxEventIds.includes(outboxEventId);
+  }
 
   async claim(types: readonly DocumentTaskType[], mode: DispatchMode): Promise<OutboxClaim[]> {
     if (types.length === 0) return [];
     const deliver = mode === 'deliver';
-    const scope = this.ownerId ? Prisma.sql`AND t.owner_id = ${this.ownerId}::uuid` : Prisma.empty;
     const states = deliver
       ? Prisma.sql`(e.state = 'pending' OR (e.state = 'dispatching' AND e.lease_expires_at <= statement_timestamp()))`
       : Prisma.sql`e.state IN ('published', 'dead_letter') AND t.status IN ('queued', 'running')
@@ -47,7 +57,7 @@ export class OutboxStore {
         SELECT e.id, e.attempt_count < ${dispatchAttempts} AS can_add FROM outbox_events e
         JOIN async_tasks t ON t.id = e.task_id
         WHERE e.event_type IN (${Prisma.join(types.map(type => Prisma.sql`${type}::"AsyncTaskType"`))})
-          AND (${states}) ${scope}
+          AND (${states}) ${this.scopeSql()}
           AND e.next_attempt_at <= statement_timestamp()
           AND (e.lease_expires_at IS NULL OR e.lease_expires_at <= statement_timestamp())
         ORDER BY e.next_attempt_at, e.id
@@ -71,8 +81,8 @@ export class OutboxStore {
 
   async review(claim: OutboxClaim): Promise<'ready' | 'busy' | 'handled'> {
     return this.db.$transaction(async tx => {
-      if (!(await canAdvance(claim, tx)).length) return 'handled';
-      const work = await lockTaskContext(tx, claim.outboxEventId, this.ownerId);
+      if (!(await this.canAdvance(tx, claim))) return 'handled';
+      const work = await lockTaskContext(tx, claim.outboxEventId, this.isolatedScope?.ownerId);
       if (!work || !matchesWork(work, claim.type, claim)) {
         await this.finishReview(tx, claim, 'TASK_MISMATCH');
         return 'handled';
@@ -80,7 +90,7 @@ export class OutboxStore {
       if (isTerminal(work.status)) {
         if (claim.state === 'published' || work.status === 'succeeded') {
           // A worker may finish before the dispatcher records the Queue.add confirmation.
-          await tx.outboxEvent.updateMany({ where: leaseWhere(claim), data: {
+          await tx.outboxEvent.updateMany({ where: this.leaseWhere(claim), data: {
             state: 'published', leaseToken: null, leaseExpiresAt: null, lastErrorCode: null,
             ...(claim.state === 'published' ? {} : { publishedAt: work.now }),
           } });
@@ -115,14 +125,14 @@ export class OutboxStore {
 
   async fail(claim: OutboxClaim, next: Date, error: DocumentTaskError, reason: DispatchError): Promise<void> {
     await this.db.$transaction(async tx => {
-      if (!(await canAdvance(claim, tx)).length) return;
-      const work = await lockTaskContext(tx, claim.outboxEventId, this.ownerId);
+      if (!(await this.canAdvance(tx, claim))) return;
+      const work = await lockTaskContext(tx, claim.outboxEventId, this.isolatedScope?.ownerId);
       if (!work || !matchesWork(work, claim.type, claim)) {
         await this.finishReview(tx, claim, 'TASK_MISMATCH');
       } else if (isTerminal(work.status)) {
         await this.finishReview(tx, claim, 'TASK_FINISHED');
       } else if (hasRunLease(work)) {
-        await tx.outboxEvent.updateMany({ where: leaseWhere(claim), data: {
+        await tx.outboxEvent.updateMany({ where: this.leaseWhere(claim), data: {
           nextAttemptAt: next, leaseToken: null, leaseExpiresAt: null,
         } });
       } else if (!isCurrent(work)) {
@@ -138,14 +148,39 @@ export class OutboxStore {
   private async move(claim: OutboxClaim, state: OutboxState, nextAttemptAt: Date, lastErrorCode?: DispatchError | null,
     publishedAt?: Date | null) {
     await this.db.outboxEvent.updateMany({
-      where: { ...leaseWhere(claim), leaseExpiresAt: { gt: new Date() } },
+      where: { ...this.leaseWhere(claim), leaseExpiresAt: { gt: new Date() } },
       data: { state, leaseToken: null, leaseExpiresAt: null, nextAttemptAt, lastErrorCode, publishedAt },
     });
   }
 
   private async finishReview(tx: Prisma.TransactionClient, claim: OutboxClaim, lastErrorCode: DispatchError) {
-    await tx.outboxEvent.updateMany({ where: leaseWhere(claim), data: {
+    await tx.outboxEvent.updateMany({ where: this.leaseWhere(claim), data: {
       state: 'dead_letter', leaseToken: null, leaseExpiresAt: null, lastErrorCode,
     } });
+  }
+
+  private scopeSql() {
+    const scope = this.isolatedScope;
+    if (!scope) return Prisma.empty;
+    const ids = Prisma.join(scope.outboxEventIds.map(id => Prisma.sql`${id}::uuid`));
+    return Prisma.sql`AND e.id IN (${ids}) AND EXISTS (
+      SELECT 1 FROM async_tasks scoped_task WHERE scoped_task.id = e.task_id AND scoped_task.owner_id = ${scope.ownerId}::uuid
+    )`;
+  }
+
+  private leaseWhere(claim: OutboxClaim): Prisma.OutboxEventWhereInput {
+    const lease = { id: claim.outboxEventId, state: claim.state, leaseToken: claim.leaseToken };
+    const scope = this.isolatedScope;
+    if (!scope) return lease;
+    return { ...lease, id: { equals: claim.outboxEventId, in: [...scope.outboxEventIds] }, task: { ownerId: scope.ownerId } };
+  }
+
+  private async canAdvance(tx: Prisma.TransactionClient, claim: OutboxClaim): Promise<boolean> {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      SELECT e.id FROM outbox_events e WHERE e.id = ${claim.outboxEventId}::uuid AND e.state = ${claim.state}::"OutboxState"
+        AND e.lease_token = ${claim.leaseToken}::uuid AND e.lease_expires_at > clock_timestamp()
+        ${this.scopeSql()} FOR UPDATE OF e
+    `);
+    return rows.length > 0;
   }
 }

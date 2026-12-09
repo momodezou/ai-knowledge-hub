@@ -25,8 +25,20 @@ describe('WorkerRuntime', () => {
   it('opens no database or Redis resources without a registered task handler', () => {
     const inactive = new Proxy({}, { get() { throw new Error('Unexpected resource use'); } });
     const result = startDocumentQueue(() => { throw new Error('Unexpected cleanup registration'); },
-      inactive as DatabaseClient, { redisUrl: '', prefix: '' }, new Map(), () => {});
+      inactive as DatabaseClient, { redisUrl: '', prefix: '' }, new Map(), () => {}, { mode: 'global' });
     assert.equal(result, undefined);
+  });
+
+  it('rejects an empty isolation scope or a shared queue before opening resources', () => {
+    const inactive = new Proxy({}, { get() { throw new Error('Unexpected resource use'); } }) as DatabaseClient;
+    const register = () => { throw new Error('Unexpected cleanup registration'); };
+    const ownerId = '00000000-0000-4000-8000-000000000001';
+    const handlers = new Map([['reindex_document' as const, async () => {}]]);
+    const config = { redisUrl: '', prefix: 'akh-development' };
+    assert.throws(() => startDocumentQueue(register, inactive, config, handlers, () => {},
+      { mode: 'isolated', ownerId, outboxEventIds: [] }), /non-empty list/);
+    assert.throws(() => startDocumentQueue(register, inactive, config, handlers, () => {},
+      { mode: 'isolated', ownerId, outboxEventIds: [ownerId] }), /dedicated queue prefix/);
   });
 
   it('initializes once and shares shutdown across repeated calls', async () => {

@@ -21,3 +21,5 @@ Task 5.2 验证 `pnpm`、`corepack` 和 `npm` 的 NVM 启动入口仍返回 `NVM
 [Task 4.1 验证](../daily/day-02.md) · [Task 4.2A 验证](../daily/2026-12-03.md)
 
 2026-12-07 Task 9 执行系统 `pnpm --version` 仍收到 `NVM4306`。本轮使用此前已验证的独立 pnpm 12.17.0。原缓存缺少锁定依赖，恢复后冻结安装和工作区检查通过。问题状态保持 `Open`。 [本轮验证](../daily/2026-12-07.md)
+
+2026-12-09 Task 12.3 Phase 2 执行系统 `pnpm --version` 再次收到 `NVM4306`。使用工作区现有的独立 pnpm 12.17.0 执行 API 和 Web 的 `dev` 脚本，HTTP 存活、就绪、首页及代理验证均通过。机器的 NVM 信任配置未改动，问题保持 `Open`。 [本轮验证](../daily/2026-12-09.md#task-123-phase-2-恢复本地开发服务)

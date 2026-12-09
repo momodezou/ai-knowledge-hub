@@ -159,7 +159,7 @@ async function integration(databaseUrl: string, config: QueueConfig, data: Retur
     });
     await verifyTaskApi(payload, sessionToken, 'queued');
     runtime = new WorkerRuntime(register => {
-      startDocumentQueue(register, db, config, handlers, log, ownerId);
+      startDocumentQueue(register, db, config, handlers, log, { mode: 'isolated', ownerId, outboxEventIds: [outboxEventId] });
     });
     await runtime.start();
     const deadline = Date.now() + 60_000;

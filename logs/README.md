@@ -13,6 +13,10 @@
 - [2026-12-07 Task 9 文档向量交付](daily/2026-12-07.md#task-9-最终交付) · [Task 10 非流式 RAG 最终交付与 2026-12-08 复验](daily/2026-12-07.md#task-10-最终交付)
 - [2026-12-08 Task 11 SSE 流式问答最终交付](daily/2026-12-08.md#task-11-最终交付) · [离线验证](daily/2026-12-08.md#task-11-sse-流式智能问答) · [真实集中验收](daily/2026-12-08.md#task-11-真实集中验收)
 - [2026-12-08 Task 12.1 统计与管理员后台方案](daily/2026-12-08.md#task-121-统计与管理员后台方案) · [Task 12.2 离线实施](daily/2026-12-08.md#task-122-统计与管理员后台) · [真实集中验收](daily/2026-12-08.md#task-122-真实集中验收) · [最终交付](daily/2026-12-08.md#task-12-最终交付)
+- [2026-12-09 Task 12.3 Phase 2 恢复本地开发服务](daily/2026-12-09.md#task-123-phase-2-恢复本地开发服务) · [Phase 3 隔离 BullMQ 验收预检](daily/2026-12-09.md#task-123-phase-3-隔离-bullmq-验收预检) · [Phase 3.1 Dispatcher Outbox 精确隔离整改](daily/2026-12-09.md#task-123-phase-31-dispatcher-outbox-精确隔离整改)
+- [2026-12-09 Task 12.3 Phase 3.2 真实 BullMQ 隔离集成验收](daily/2026-12-09.md#task-123-phase-32-真实-bullmq-隔离集成验收)
+- [2026-12-09 Task 12.3 Phase 4 真实模型索引闭环验收](daily/2026-12-09.md#task-123-phase-4-真实模型索引闭环验收)
+- [2026-12-09 Task 12.3 Phase 5 人工验收](daily/2026-12-09.md#task-123-phase-5-人工验收) · [Task 12.3 Final Acceptance](daily/2026-12-09.md#task-123-final-acceptance)
 
 ## Architecture Decisions
 

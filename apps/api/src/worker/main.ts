@@ -71,7 +71,7 @@ async function main(): Promise<void> {
       });
       const documentHandlers = createDocumentHandlers(prisma.client, provider);
       startDocumentQueue(register, prisma.client, { redisUrl, prefix: queuePrefix(nodeEnv) }, documentHandlers,
-        message => logger.warn('%s', message));
+        message => logger.warn('%s', message), { mode: 'global' });
     });
     await runtime.start();
     if (!stopping) {
