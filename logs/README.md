@@ -17,6 +17,7 @@
 - [2026-12-09 Task 12.3 Phase 3.2 真实 BullMQ 隔离集成验收](daily/2026-12-09.md#task-123-phase-32-真实-bullmq-隔离集成验收)
 - [2026-12-09 Task 12.3 Phase 4 真实模型索引闭环验收](daily/2026-12-09.md#task-123-phase-4-真实模型索引闭环验收)
 - [2026-12-09 Task 12.3 Phase 5 人工验收](daily/2026-12-09.md#task-123-phase-5-人工验收) · [Task 12.3 Final Acceptance](daily/2026-12-09.md#task-123-final-acceptance)
+- [2026-12-09 Task 13 联调与回归测试](daily/2026-12-09.md#task-13-联调与回归测试)
 
 ## Architecture Decisions
 
@@ -44,12 +45,13 @@
 - [0003 Vite 生产构建包体积警告](issues/0003-vite-chunk-size-warning.md)（Deferred）
 - [0004 Neon 分支归属需要人工核验](issues/0004-neon-branch-verification.md)（Resolved）
 - [0005 Prisma 初始迁移预览的数据库副作用](issues/0005-prisma-migration-preview.md)（Resolved）
-- [0006 Koa 请求体解析异常状态丢失](issues/0006-koa-body-parser-status.md)（Open）
+- [0006 Koa 请求体解析异常状态丢失](issues/0006-koa-body-parser-status.md)（Resolved）
 - [0007 注册集成测试清理未按本轮用户 ID 限定](issues/0007-registration-fixture-cleanup.md)（Resolved）
 - [0008 登录限流开发 Redis 真库验收](issues/0008-redis-rate-limit-integration.md)（Resolved）
 - [0009 生产反代客户端 IP 信任边界待确认](issues/0009-trusted-proxy-rollout.md)（Open）
 - [0010 Neon Development 直连偶发超时](issues/0010-neon-development-connection-timeouts.md)（Open）
 - [0011 Task 10 隔离验收清理复核](issues/0011-task10-fixture-cleanup.md)（Resolved）
 - [0012 Development Worker 索引发布事务超时](issues/0012-development-worker-index-publication.md)（Open）
+- [0013 管理员用户状态确认弹窗缺失](issues/0013-admin-user-status-dialog.md)（Resolved）
 
 每次完成任务时更新对应的 daily。涉及决策或问题时更新已有记录，新增记录后补充本索引。日志只记录脱敏的证据，不保存凭据、完整连接串或用户私有数据。维护要求见 [开发规范](../AGENTS.md#12-开发日志维护)。

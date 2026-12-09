@@ -118,6 +118,8 @@
 
 知识库接口均位于 `/api/v1/knowledge-bases`，需要有效 Cookie Session。所有查询与写入均按会话用户的 ID 限定归属。写请求需精确匹配 `Origin`，携带当前会话的 `X-CSRF-Token`，并使用 `application/json`。
 
+创建、编辑和归档接受最多 1 MiB 的未压缩 UTF-8 JSON。无效 UTF-8 或畸形 JSON 返回 `400 VALIDATION_ERROR`，超限返回 `413 PAYLOAD_TOO_LARGE`，不支持的媒体类型、字符集或内容编码返回 `415 UNSUPPORTED_MEDIA_TYPE`。错误响应含 `requestId`。
+
 | 接口 | 参数 | 成功响应 |
 | --- | --- | --- |
 | `GET /knowledge-bases` | 见下方列表参数 | `200`，`data: { items: KnowledgeBase[], nextCursor: string \| null }` |

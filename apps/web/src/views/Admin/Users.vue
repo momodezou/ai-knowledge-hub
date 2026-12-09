@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref } from 'vue'
 import type { AdminUser } from '@ai-knowledge-hub/shared'
+import { ElDialog } from 'element-plus'
 import { HttpError } from '@/api/http'
 import { changeAdminUserStatus, listAdminUsers } from '@/api/modules/admin'
 import { useAuthStore } from '@/stores/auth'
@@ -82,7 +83,7 @@ void load()
       </table>
     </div>
     <div v-if="nextCursor"><el-button :loading="loading" @click="load(true)">加载更多</el-button></div>
-    <el-dialog :model-value="!!target" :title="action" :close-on-click-modal="!saving" :close-on-press-escape="!saving"
+    <ElDialog :model-value="!!target" :title="action" :close-on-click-modal="!saving" :close-on-press-escape="!saving"
       :show-close="!saving" class="admin-status-dialog" @update:model-value="updateDialog">
       <p>{{ target?.email }}</p>
       <p>{{ nextStatus === 'disabled' ? '停用后，该账号的所有会话将失效。' : '启用后，该账号需要重新登录。' }}</p>
@@ -91,7 +92,7 @@ void load()
         <el-button :disabled="saving" @click="dismiss">取消</el-button>
         <el-button type="primary" :loading="saving" @click="changeStatus">确认{{ action }}</el-button>
       </template>
-    </el-dialog>
+    </ElDialog>
   </section>
 </template>
 

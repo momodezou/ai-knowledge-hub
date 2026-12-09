@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Controller, Get, HttpStatus, Inject, Param, Patch, Post } from '@midwayjs/core';
 import type { Context } from '@midwayjs/koa';
-import { ApiError } from '../errors/api-error.js';
 import { AuthenticationMiddleware, getAuthenticatedSession } from '../middleware/authentication.middleware.js';
 import { readMarkdownJson } from '../middleware/markdown-request.middleware.js';
 import { KnowledgeBaseService } from '../service/knowledge-base.service.js';
@@ -11,6 +10,8 @@ import {
 } from '../utils/knowledge-base-validation.js';
 import { readResourceId } from '../utils/resource-query.js';
 import { readSemanticSearch } from '../utils/semantic-search-validation.js';
+
+const knowledgeBaseJsonLimit = 1024 * 1024;
 
 @Controller('/knowledge-bases', { sensitive: true, middleware: [AuthenticationMiddleware] })
 export class KnowledgeBaseController {
@@ -32,7 +33,7 @@ export class KnowledgeBaseController {
   @Post('/')
   async create() {
     const { user } = getAuthenticatedSession(this.ctx);
-    const input = readCreateKnowledgeBase(this.jsonBody());
+    const input = readCreateKnowledgeBase(await readMarkdownJson(this.ctx, knowledgeBaseJsonLimit));
     return this.reply(await this.knowledgeBases.create(user.id, input), HttpStatus.CREATED);
   }
 
@@ -45,7 +46,7 @@ export class KnowledgeBaseController {
   @Patch('/:id')
   async update(@Param('id') id: string) {
     const { user } = getAuthenticatedSession(this.ctx);
-    const input = readUpdateKnowledgeBase(this.jsonBody());
+    const input = readUpdateKnowledgeBase(await readMarkdownJson(this.ctx, knowledgeBaseJsonLimit));
     return this.reply(await this.knowledgeBases.update(user.id, readResourceId(id), input));
   }
 
@@ -63,11 +64,6 @@ export class KnowledgeBaseController {
     } finally {
       this.ctx.res.off('close', cancel);
     }
-  }
-
-  private jsonBody(): unknown {
-    if (!this.ctx.is('application/json')) throw new ApiError('UNSUPPORTED_MEDIA_TYPE');
-    return this.ctx.request.body;
   }
 
   private reply<T>(data: T, status = HttpStatus.OK) {

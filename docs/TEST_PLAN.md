@@ -217,7 +217,15 @@ Task 5.2R-Fix 增加 pg 本地协议替身测试，验证挂起查询后的连�
 | Phase 4 | 完成。默认 Worker 处理链在隔离范围完成真实索引、语义搜索和 AiLog 核对。`TaskStore.finish()` 耗时 2,094.7 ms，默认 5 秒事务内未发生 `P2028`。真实 Embedding 调用 2 次，共 41 Token |
 | Phase 5 | 完成。用户确认人工验收 25/25 PASS，覆盖业务主流程、桌面端、移动端及 Network 检查 |
 
-最终仓库检查通过 API 329 项、Web 75 项，API 总数含 Worker 专项 30 项。API、Worker、Web 与两个验收脚本的 TypeScript 检查、Prisma Schema 校验及生产构建均通过。Vite 统计页面产物为 539.50 kB，保留非阻塞体积告警。Task 12.3 功能与验收完成，Git 最终交付待执行。 [人工验收](../logs/daily/2026-12-09.md#task-123-phase-5-人工验收) · [最终验收摘要](../logs/daily/2026-12-09.md#task-123-final-acceptance)
+最终仓库检查通过 API 329 项、Web 75 项，API 总数含 Worker 专项 30 项。API、Worker、Web 与两个验收脚本的 TypeScript 检查、Prisma Schema 校验及生产构建均通过。Vite 统计页面产物为 539.50 kB，保留非阻塞体积告警。Task 13 以 Task 12.3 提交 `0aec72a` 为基线。 [人工验收](../logs/daily/2026-12-09.md#task-123-phase-5-人工验收) · [最终验收摘要](../logs/daily/2026-12-09.md#task-123-final-acceptance)
+
+## Task 13 联调与回归测试
+
+- 根目录 `pnpm test` 包含六条离线 HTTP 集成用例，覆盖独立用户的权限隔离、当前版本向量发布和检索、带引用的 SSE 追问与历史、断开后的生成结算、管理员权限及审计，以及非法输入和上游异常的脱敏错误。PGlite 在内存中初始化，使用本地 SQL 迁移文件。模型、登录限流连接和 BullMQ 运输由确定性替身提供，Dispatcher、DocumentProcessor 和 TaskStore 发布事务使用实际实现。
+- Worker 专项验证全局与白名单领取、同 ID 投递、确认丢失和失败退避、投递及执行租约恢复、旧版本和删除归档保护、发布回滚、幂等和有序关停。真实 Redis 投递、消费和模型烟雾属于独立环境验收。
+- 浏览器入口使用 Node.js 原生 WebSocket 和 Chromium DevTools 协议。项目已有 Mocha 和本机 Edge，可复用它们验证生产 Web 页面与真实本机 API 的衔接。Playwright 可为以后需要浏览器版本锁定和多引擎 CI 时提供覆盖，本轮沿用已安装浏览器，依赖和锁文件维持现状。
+- 运行浏览器用例前，执行 `pnpm build`，将 `TASK13_BROWSER_PATH` 指向本机 Chromium 或 Edge 可执行文件，再执行 `pnpm --filter @ai-knowledge-hub/api run test:e2e:browser`。使用临时浏览器配置与回环端口，关闭后清理。默认 CI 的 `pnpm test` 可独立执行，浏览器用例可在已安装浏览器的 CI 环境显式运行。
+- PDF、TXT 上传、OSS、AI 摘要仍属后续范围。 [本轮结果](../logs/daily/2026-12-09.md#task-13-联调与回归测试)
 
 ## 验收标准
 

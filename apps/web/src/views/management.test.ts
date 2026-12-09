@@ -1,5 +1,5 @@
 import { AxiosError, type AxiosAdapter } from 'axios'
-import ElementPlus from 'element-plus'
+import { ElButton, ElContainer, ElHeader, ElMain } from 'element-plus'
 import { createPinia, disposePinia } from 'pinia'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -52,7 +52,7 @@ async function open(path: string, role: 'user' | 'admin', adapter: AxiosAdapter)
   const disconnect = connectHttpAuth({ snapshot: auth.snapshot, expire: auth.expire })
   dispose = () => { disconnect(); disposePinia(pinia) }
   await router.push(path)
-  const wrapper = mount(App, { attachTo: document.body, global: { plugins: [pinia, router, ElementPlus] } })
+  const wrapper = mount(App, { attachTo: document.body, global: { plugins: [pinia, router, ElButton, ElContainer, ElHeader, ElMain] } })
   const disposeAuth = dispose
   dispose = () => { wrapper.unmount(); disposeAuth() }
   await flushPromises()
@@ -148,6 +148,7 @@ describe('Administration pages', () => {
     expect(adapter.mock.lastCall?.[0].params).toEqual({ search: 'target', cursor: undefined })
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     await button(wrapper, '停用').trigger('click')
+    expect(wrapper.get('[role="dialog"]').text()).toContain(target.email)
     await button(wrapper, '确认停用账号').trigger('click')
     await flushPromises()
     expect(wrapper.get('tbody').text()).toContain('已停用')

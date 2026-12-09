@@ -7,6 +7,8 @@ import { invalid } from '../utils/resource-query.js';
 
 // JSON may encode a single ASCII character as six bytes (\uXXXX).
 const maxJsonBytes = maxMarkdownBytes * 6 + 4096;
+const knowledgeBaseCollection = /^\/api\/v1\/knowledge-bases\/?$/;
+const knowledgeBaseDetail = /^\/api\/v1\/knowledge-bases\/[^/]+\/?$/;
 const createPath = /^\/api\/v1\/knowledge-bases\/[^/]+\/documents\/markdown\/?$/;
 const savePath = /^\/api\/v1\/documents\/[^/]+\/content\/?$/;
 const searchPath = /^\/api\/v1\/knowledge-bases\/[^/]+\/search\/?$/;
@@ -19,8 +21,8 @@ const adminUser = /^\/api\/v1\/admin\/users\/[^/]+\/?$/;
 export class MarkdownRequestMiddleware {
   resolve() {
     return (ctx: Context, next: NextFunction) => {
-      if ((ctx.method === 'POST' && createPath.test(ctx.path)) ||
-        (ctx.method === 'PATCH' && (savePath.test(ctx.path) || adminUser.test(ctx.path)))) {
+      if ((ctx.method === 'POST' && (knowledgeBaseCollection.test(ctx.path) || createPath.test(ctx.path))) ||
+        (ctx.method === 'PATCH' && (knowledgeBaseDetail.test(ctx.path) || savePath.test(ctx.path) || adminUser.test(ctx.path)))) {
         ctx.disableBodyParser = true;
       }
       if (ctx.method === 'POST' && searchPath.test(ctx.path)) {
