@@ -1,20 +1,73 @@
 # AI Knowledge Hub
 
-AI 智能知识库与学习助手。用户可以把学习资料整理到知识库，生成摘要，并针对文档提问和查看答案引用。
+AI Knowledge Hub 是一个基于 RAG 技术的 AI 智能知识库与学习助手，支持知识资料管理、语义检索和 AI 智能问答，帮助用户高效整理和利用个人知识。
 
-`apps/web` 运行 Vue 前端，`apps/api` 使用 MidwayJS 单体结构并提供独立的 API 与 Worker 入口，`packages/shared` 为跨应用类型和常量预留。最新开发状态见 [Daily Logs](logs/README.md#daily-logs)。
+## 核心功能
 
-## Windows 开发环境
+- **知识库管理**：支持多知识库管理、Markdown 文档创建、编辑、版本管理和发布。
+- **智能检索**：通过 Embedding 向量化和 pgvector 实现知识文档的语义检索。
+- **AI 智能问答**：基于 RAG 检索增强生成，支持流式回答、多轮对话和答案来源引用。
+- **任务管理**：异步文档索引、任务状态跟踪、失败重试和任务处理。
+- **用户与权限管理**：用户注册登录、Session 会话管理、数据隔离及管理员用户管理。
+- **数据统计与审计**：个人使用统计、管理端数据概览和操作审计。
 
-- 使用 Windows PowerShell、VS Code 和 Codex 扩展。工作区固定 Node.js `24.23.0` 与 pnpm `12.17.0`，通过 `node --version` 和 `pnpm --version` 核验。
-- 根据根目录 `.env.example` 配置本地 `.env`，开发项目配置统一从该文件读取。MidwayJS 和 Prisma 显式读取根 `.env`，Vite 仅使用允许公开的配置。Neon 配置和独立影子库的要求见 [部署文档](docs/DEPLOYMENT.md)。
-- 根目录的 `pnpm dev`、`pnpm build` 和 `pnpm test` 调用已接入的子包脚本。独立 Worker 可用 `pnpm --filter @ai-knowledge-hub/api dev:worker` 启动。其余根目录脚本的接入阶段见 [开发计划](docs/DEVELOPMENT_PLAN.md#根目录脚本规划)。
+## 技术栈
 
-## 前端认证
+| 分类 | 技术 |
+|---|---|
+| 前端 | Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router、Axios、ECharts |
+| 后端 | Node.js、MidwayJS 4、Koa |
+| 数据库 | PostgreSQL、Prisma 7、pgvector |
+| 缓存与任务队列 | Redis、BullMQ |
+| AI | Embedding、LLM、RAG、SSE |
+| 工程化 | pnpm Workspace、Monorepo、Vitest、Playwright |
 
-- 本地通过 `http://localhost:5173` 访问前端。`/login` 登录，`/register` 创建账号，`/app` 打开工作区。Vite 将 `/api/` 转发到 `http://127.0.0.1:7001` 并保留浏览器来源。API 的 `APP_ORIGIN` 需匹配浏览器实际访问的来源。
-- 浏览器通过同源 `/api/v1` 使用服务端 Cookie 会话。生产部署将 `/api/` 交给 API，并为 Web 路由刷新提供 SPA 入口回退。 [部署文档](docs/DEPLOYMENT.md)
-- `pnpm --filter @ai-knowledge-hub/web typecheck`、`pnpm --filter @ai-knowledge-hub/web test` 和 `pnpm --filter @ai-knowledge-hub/web build` 分别验证类型、离线测试与生产构建。前端认证测试注入 HTTP 替身。 [测试计划](docs/TEST_PLAN.md#task-53-前端认证)
+## 技术亮点
+
+- **RAG 知识问答**：结合向量检索与大语言模型，实现基于个人知识库的上下文问答和来源追溯。
+- **SSE 流式响应**：支持 AI 回答实时输出、主动停止及对话历史恢复。
+- **异步任务架构**：通过 BullMQ、Transactional Outbox 实现文档索引任务的可靠投递、重试和幂等处理。
+- **数据安全**：基于 Session 的身份认证、资源归属校验和跨用户数据隔离。
+- **前后端分离**：API 与 Worker 独立运行，支持独立构建和启动。
+
+## 项目结构
+
+```text
+ai-knowledge-hub/
+├── apps/
+│   ├── web/          # Vue3 前端应用
+│   └── api/          # MidwayJS API 与 Worker
+├── packages/
+│   └── shared/       # 公共类型与常量
+├── docs/             # 项目设计与技术文档
+├── logs/             # 开发日志与问题记录
+├── package.json
+└── pnpm-workspace.yaml
+```
+
+## 本地运行
+
+环境要求：Node.js 24.23.0、pnpm 12.17.0。
+
+```bash
+pnpm install
+pnpm dev
+```
+
+单独启动 Worker：
+
+```bash
+pnpm --filter @ai-knowledge-hub/api dev:worker
+```
+
+执行测试和生产构建：
+
+```bash
+pnpm test
+pnpm build
+```
+
+启动前请参考 `.env.example` 配置数据库、Redis 及所需 AI 服务。
 
 ## 项目文档
 
